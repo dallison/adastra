@@ -109,13 +109,13 @@ absl::Status LaunchStaticCommand::Execute(Client *client, int argc,
         "usage: s0 launch-static <name> <executable> [args]");
   }
 
-  absl::StatusOr<std::pair<std::string, int>> status =
+  absl::StatusOr<adastra::stagezero::Client::LaunchedProcess> status =
       client->LaunchStaticProcess(name, executable, opts);
   if (!status.ok()) {
     return status.status();
   }
-  std::cout << "process is " << status->first << " with PID " << status->second
-            << std::endl;
+  std::cout << "process is " << status->process_id << " with PID "
+            << status->pid << std::endl;
   std::shared_ptr<adastra::stagezero::control::Event> event =
       StageZeroCommand::WaitForEvent(client);
 

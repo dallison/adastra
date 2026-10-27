@@ -41,6 +41,11 @@ message LaunchResponse {
   string error = 1;      // Empty for success.
   string process_id = 2; // Unique ID for process.
   int32 pid = 3;         // OS provided pid.
+  // True if the launch named a daemon that was already running, typically
+  // one another client started.  process_id and pid are the running one's.
+  // No start event follows for this launch, so a caller that waits for start
+  // events must treat the process as running now.
+  bool already_running = 4;
 }
 
 message StopProcessRequest { string process_id = 1; }
@@ -141,6 +146,13 @@ message ListCgroupsResponse {
   string error = 2;
 }
 
+// Makes StageZero's cgroups match `cgroups`.  Registered cgroups that aren't
+// listed are removed, unless processes or child cgroups are still in them.
+// Every listed cgroup is then created or updated.
+message SyncCgroupsRequest { repeated config.Cgroup cgroups = 1; }
+
+message SyncCgroupsResponse { string error = 1; }
+
 message Request {
   oneof request {
     InitRequest init = 1;
@@ -163,6 +175,7 @@ message Request {
     UploadParametersRequest upload_parameters = 18;
     SendTelemetryCommandRequest send_telemetry_command = 19;
     ListCgroupsRequest list_cgroups = 20;
+    SyncCgroupsRequest sync_cgroups = 21;
   }
 }
 
@@ -186,6 +199,7 @@ message Response {
     UploadParametersResponse upload_parameters = 16;
     SendTelemetryCommandResponse send_telemetry_command = 17;
     ListCgroupsResponse list_cgroups = 18;
+    SyncCgroupsResponse sync_cgroups = 19;
   }
 }
 

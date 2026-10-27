@@ -105,6 +105,7 @@ public:
   virtual int StartupTimeoutSecs() const = 0;
   bool IsCritical() const { return critical_; }
   void SetDetached(bool detached) { detached_ = detached; }
+  void SetDaemon(bool daemon) { daemon_ = daemon; }
 
   virtual void Notify(int64_t status) {}
 
@@ -136,6 +137,14 @@ public:
   absl::Status AddToCgroup(int pid);
 
   bool IsDetached() const { return detached_; }
+
+  // A daemon survives its client disconnecting and is shared by name between
+  // clients.  See ProcessOptions.daemon in config.proto.
+  bool IsDaemon() const { return daemon_; }
+
+  // Detached processes and daemons report their start and stop events to
+  // every client, not just the one that launched them.
+  bool SendsEventsToAllClients() const { return detached_ || daemon_; }
 
   StageZero &GetStageZero() { return stagezero_; }
 
@@ -214,6 +223,7 @@ protected:
   toolbelt::FileDescriptor interactive_proc_end_;
   std::string cgroup_;
   bool detached_ = false; // Process is detached from a client.
+  bool daemon_ = false;
   std::optional<Namespace> ns_;
   bool wants_parameter_events_ = false;
   toolbelt::FileDescriptor parameters_event_read_fd_;
@@ -276,6 +286,9 @@ public:
                     co::Coroutine *c);
 
   bool IsZygote() const override { return true; }
+
+  // True once the zygote has connected back and can spawn virtual processes.
+  bool IsReadyToSpawn() const { return control_channel_open_; }
 
   // Takes the socket the zygote connected on and starts the coroutines that
   // send spawn requests and receive their responses over it.

@@ -168,6 +168,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
     opts->set_critical(options.critical);
     opts->set_oneshot(sproc.oneshot);
     opts->set_cgroup(sproc.cgroup);
+    opts->set_daemon(sproc.daemon);
 
     auto *s = proc->mutable_static_process();
     s->set_executable(sproc.executable);
@@ -209,6 +210,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
     opts->set_group(z.group);
     opts->set_critical(options.critical);
     opts->set_cgroup(z.cgroup);
+    opts->set_daemon(z.daemon);
     opts->set_virtual_process_user(z.virtual_process_user);
     opts->set_virtual_process_group(z.virtual_process_group);
 
@@ -251,6 +253,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
     opts->set_group(vproc.group);
     opts->set_critical(options.critical);
     opts->set_cgroup(vproc.cgroup);
+    opts->set_daemon(vproc.daemon);
 
     auto *s = proc->mutable_virtual_process();
     s->set_zygote(vproc.zygote);

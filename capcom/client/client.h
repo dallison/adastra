@@ -63,6 +63,7 @@ struct StaticProcess {
   bool interactive = false;
   bool oneshot = false;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;
@@ -84,6 +85,7 @@ struct Zygote {
   std::string user;
   std::string group;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;
@@ -114,6 +116,7 @@ struct VirtualProcess {
   std::string user;
   std::string group;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;

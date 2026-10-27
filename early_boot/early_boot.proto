@@ -1,0 +1,137 @@
+// Copyright 2026 General Motors
+// All Rights Reserved
+// See LICENSE file for licensing information.
+
+syntax = "proto3";
+
+package adastra.early_boot.proto;
+
+import "proto/cgroup.proto";
+import "proto/config.proto";
+import "proto/parameters.proto";
+
+message Stream {
+  enum Disposition {
+    LOGGER = 0;    // Sent to the StageZero logger.
+    STAGEZERO = 1; // Same as the stagezero process.
+    FILE = 2;      // Read/write a file (filename must be specified).
+    CLOSE = 3;     // Close the stream.
+    // Sent to early boot as output events, which it writes to its own
+    // stdout.
+    CLIENT = 4;
+  }
+  Disposition where = 1;
+  bool tty = 2;
+  // Only used when where is FILE.
+  string filename = 3;
+}
+
+message ProcessOptions {
+  string description = 1;
+
+  repeated adastra.stagezero.config.Variable vars = 2; // Local variables and environment.
+  repeated string args = 3;                            // Use $var in expressions.
+
+  // Timeouts for shutdown.  The sigint timeout is the number of
+  // seconds beteen sending SIGINT and SIGTERM.  -1 means no
+  // SIGINT is sent.  Likewise, sigterm timeout is the number of
+  // seconds between SIGTERM and SIGKILL.  A value of 0 means
+  // use reasonable defaults.
+  optional int32 sigint_shutdown_timeout_secs = 4;
+  optional int32 sigterm_shutdown_timeout_secs = 5;
+
+  // If true (the default), StageZero asks the process to shut down through
+  // its telemetry channel before falling back to signals.  The process must
+  // use the StageZero telemetry library for this to work; zygotes always do.
+  // Set to false for processes that don't.
+  optional bool telemetry_shutdown = 6;
+
+  // How long StageZero waits for a telemetry shutdown before falling back
+  // to signals.  0 means use reasonable defaults.
+  optional int32 telemetry_shutdown_timeout_secs = 7;
+
+  // The process notifies StageZero that it is ready through the fd in
+  // STAGEZERO_NOTIFY_FD.
+  bool notify = 8;
+
+  // If the process will notify us, we wait this long for it
+  // to do so.
+  optional int32 startup_timeout_secs = 9;
+
+  string user = 10;
+  string group = 11;
+  string cgroup = 12;
+
+  repeated adastra.proto.parameters.Parameter parameters = 13;
+
+  // See ProcessOptions.daemon in proto/config.proto.  Set this for any
+  // process that capcom also lists so that the two share it.
+  bool daemon = 14;
+
+  // Linux namespaces to create for the process.  When unset, the process
+  // shares StageZero's namespaces.
+  optional adastra.stagezero.config.Namespace ns = 15;
+
+  // CPUs the process may run on.  Empty means any.
+  repeated int32 cpus = 16;
+
+  // When unset, the process uses the default scheduler policy.
+  optional adastra.stagezero.config.KernelSchedulerPolicy kernel_scheduler_policy = 17;
+
+  optional adastra.stagezero.config.CapabilitySet capabilities = 18;
+
+  // Zygotes only.  See ProcessOptions.virtual_process_user in
+  // proto/config.proto.
+  string virtual_process_user = 19;
+  string virtual_process_group = 20;
+}
+
+// Selects how StageZero creates the process.
+enum ProcessKind {
+  STATIC = 0;  // A normal executable, from Process.executable.
+  ZYGOTE = 1;  // A zygote, from Process.executable.
+  VIRTUAL = 2; // A virtual process in a zygote, from Process.virtual_process.
+}
+
+message VirtualProcess {
+  // Name of the zygote, which must come earlier in the ProcessList.
+  string zygote = 1;
+  // Shared object to load into the zygote.  If empty, main_func must be
+  // linked into the zygote.
+  string dso = 2;
+  // Function to call in the zygote.  StageZero uses ModuleMain if empty.
+  string main_func = 3;
+}
+
+message Process {
+  string name = 1;
+  // Executable for STATIC and ZYGOTE processes.
+  string executable = 2;
+  ProcessOptions options = 3;
+  string compute = 4;
+  Stream stdin = 5;
+  Stream stdout = 6;
+  Stream stderr = 7;
+  bool interactive = 8;
+  // Not restarted when it exits.
+  bool oneshot = 9;
+  bool disabled = 10;
+  ProcessKind kind = 11;
+  // Required for VIRTUAL processes.
+  VirtualProcess virtual_process = 12;
+}
+
+message ProcessList {
+  // Started in order, each one running before the next is launched.
+  repeated Process processes = 1;
+
+  // Set in StageZero before any process is launched.
+  repeated adastra.stagezero.config.Variable global_variables = 2;
+  repeated adastra.proto.parameters.Parameter global_parameters = 3;
+
+  // Every cgroup that StageZero should have, including those that only
+  // capcom's processes use.  Each process's cgroup must be listed.  This
+  // should match the cgroups that capcom has for the compute so that capcom
+  // doesn't remove any of them when it connects.
+  repeated adastra.stagezero.config.Cgroup cgroups = 4;
+}

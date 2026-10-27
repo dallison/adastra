@@ -344,7 +344,19 @@ absl::Status Subsystem::LaunchProcesses(co::Coroutine *c) {
   return absl::OkStatus();
 }
 
+void Subsystem::ReleaseDaemons() {
+  for (auto &proc : processes_) {
+    if (proc->IsDaemon() && proc->IsAlive()) {
+      capcom_.Log(Name(), toolbelt::LogLevel::kInfo,
+                  "Leaving daemon %s running", proc->Name().c_str());
+      DeleteProcessId(proc->GetProcessId());
+      proc->SetStopped();
+    }
+  }
+}
+
 void Subsystem::StopProcesses(co::Coroutine *c) {
+  ReleaseDaemons();
   for (auto &proc : processes_) {
     if (!proc->IsAlive()) {
       // Proc isn't alive, but it might be connected.
@@ -663,6 +675,7 @@ void Process::ParseOptions(const stagezero::config::ProcessOptions &options) {
   group_ = options.group();
   critical_ = options.critical();
   oneshot_ = options.oneshot();
+  daemon_ = options.daemon();
   cgroup_ = options.cgroup();
   if (options.has_kernel_scheduler_policy()) {
     kernel_scheduler_policy_.FromProto(options.kernel_scheduler_policy());
@@ -758,6 +771,7 @@ absl::Status StaticProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
       .group = group_,
       .critical = critical_,
       .cgroup = cgroup_,
+      .daemon = daemon_,
       .kernel_scheduler_policy = kernel_scheduler_policy_,
       .cpus = cpus_,
       .capabilities = capabilities_,
@@ -787,14 +801,18 @@ absl::Status StaticProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
         absl::StrFormat("No umbilical found for compute %s", compute_));
   }
 
-  absl::StatusOr<std::pair<std::string, int>> s =
+  absl::StatusOr<stagezero::Client::LaunchedProcess> s =
       umbilical->GetClient()->LaunchStaticProcess(Name(), executable_, options,
                                                   c);
   if (!s.ok()) {
     return s.status();
   }
-  process_id_ = s->first;
-  pid_ = s->second;
+  process_id_ = s->process_id;
+  pid_ = s->pid;
+  if (s->already_running) {
+    // No start event will come for a daemon that was already running.
+    SetRunning();
+  }
   return absl::OkStatus();
 }
 
@@ -812,6 +830,7 @@ absl::Status Zygote::Launch(Subsystem *subsystem, co::Coroutine *c) {
       .group = group_,
       .critical = critical_,
       .cgroup = cgroup_,
+      .daemon = daemon_,
       .kernel_scheduler_policy = kernel_scheduler_policy_,
       .cpus = cpus_,
       .capabilities = capabilities_,
@@ -837,13 +856,17 @@ absl::Status Zygote::Launch(Subsystem *subsystem, co::Coroutine *c) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
   }
-  absl::StatusOr<std::pair<std::string, int>> s =
+  absl::StatusOr<stagezero::Client::LaunchedProcess> s =
       umbilical->GetClient()->LaunchZygote(Name(), executable_, options, c);
   if (!s.ok()) {
     return s.status();
   }
-  process_id_ = s->first;
-  pid_ = s->second;
+  process_id_ = s->process_id;
+  pid_ = s->pid;
+  if (s->already_running) {
+    // No start event will come for a daemon that was already running.
+    SetRunning();
+  }
   return absl::OkStatus();
 }
 
@@ -874,6 +897,7 @@ absl::Status VirtualProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
       .user = user_,
       .group = group_,
       .cgroup = cgroup_,
+      .daemon = daemon_,
       .kernel_scheduler_policy = kernel_scheduler_policy_,
       .cpus = cpus_,
       .capabilities = capabilities_,
@@ -903,14 +927,18 @@ absl::Status VirtualProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
   }
-  absl::StatusOr<std::pair<std::string, int>> s =
+  absl::StatusOr<stagezero::Client::LaunchedProcess> s =
       umbilical->GetClient()->LaunchVirtualProcess(Name(), zygote_name_, dso_,
                                                    main_func_, options, c);
   if (!s.ok()) {
     return s.status();
   }
-  process_id_ = s->first;
-  pid_ = s->second;
+  process_id_ = s->process_id;
+  pid_ = s->pid;
+  if (s->already_running) {
+    // No start event will come for a daemon that was already running.
+    SetRunning();
+  }
   return absl::OkStatus();
 }
 

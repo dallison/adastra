@@ -213,6 +213,7 @@ StaticProcess::StaticProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   if (req.opts().has_ns()) {
     Namespace n;
     n.FromProto(req.opts().ns());
@@ -285,7 +286,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
         // Send start event to client.
         if (send_start_event) {
           absl::Status eventStatus;
-          if (proc->IsDetached()) {
+          if (proc->SendsEventsToAllClients()) {
             eventStatus =
                 proc->GetStageZero().SendProcessStartEvent(proc->GetId());
           } else {
@@ -323,7 +324,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
         absl::Status eventStatus;
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {
@@ -1749,7 +1750,10 @@ absl::Status Zygote::Start(co::Coroutine *c) {
     }
     client->Log(proc->Name(), toolbelt::LogLevel::kDebug,
                 "Zygote control socket open");
-    absl::Status eventStatus = client->SendProcessStartEvent(proc->GetId());
+    absl::Status eventStatus =
+        proc->SendsEventsToAllClients()
+            ? proc->GetStageZero().SendProcessStartEvent(proc->GetId())
+            : client->SendProcessStartEvent(proc->GetId());
     if (!eventStatus.ok()) {
       client->Log(proc->Name(), toolbelt::LogLevel::kError, "%s\n",
                   eventStatus.ToString().c_str());
@@ -2178,6 +2182,7 @@ VirtualProcess::VirtualProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   critical_ = req.opts().critical();
   if (req.opts().has_ns()) {
     Namespace n;
@@ -2256,7 +2261,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
         absl::Status eventStatus;
         if (vproc->WaitForReadiness(c2)) {
           // Send start event to client.
-          if (proc->IsDetached()) {
+          if (proc->SendsEventsToAllClients()) {
             eventStatus =
                 proc->GetStageZero().SendProcessStartEvent(proc->GetId());
           } else {
@@ -2293,7 +2298,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
                       "Virtual process %s received signal %d \"%s\"",
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {

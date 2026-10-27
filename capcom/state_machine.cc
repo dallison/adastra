@@ -630,6 +630,13 @@ void Subsystem::StartingProcesses(uint32_t client_id, co::Coroutine *c) {
   NotifyParents();
   capcom_.SendSubsystemStatusEvent(this);
 
+  // Daemons that were already running send no start event, so if they were
+  // all that was launched there is nothing to wait for.
+  if (AllProcessesRunning()) {
+    EnterState(OperState::kOnline, client_id);
+    return;
+  }
+
   OperState next_state = OperState::kOnline;
   RunSubsystemInState(
       c, [ subsystem = shared_from_this(), &client_id,
@@ -1024,6 +1031,7 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
 }
 
 void Subsystem::StoppingProcesses(uint32_t client_id, co::Coroutine *c) {
+  ReleaseDaemons();
   int num_running_processes = 0;
   auto subsystem = shared_from_this();
   for (auto &proc : processes_) {

@@ -135,6 +135,9 @@ public:
 
   bool IsCritical() const { return critical_; }
   bool IsOneShot() const { return oneshot_; }
+  // Capcom doesn't stop a daemon when its subsystem goes offline.  See
+  // ProcessOptions.daemon in config.proto.
+  bool IsDaemon() const { return daemon_; }
 
   int AlarmCount() const { return alarm_count_; }
 
@@ -207,6 +210,7 @@ protected:
   std::string group_;
   bool critical_ = false;
   bool oneshot_ = false;
+  bool daemon_ = false;
   std::string cgroup_ = "";
   int num_restarts_ = 0;
   int exited_ = 0;
@@ -427,7 +431,7 @@ private:
     process_id_map_[id] = p;
   }
 
-  void DeleteProcessId(const std::string &id) { process_map_.erase(id); }
+  void DeleteProcessId(const std::string &id) { process_id_map_.erase(id); }
 
   std::shared_ptr<Process> FindProcess(const std::string &id) {
     auto it = process_id_map_.find(id);
@@ -507,6 +511,9 @@ private:
 
   absl::Status LaunchProcesses(co::Coroutine *c);
   void StopProcesses(co::Coroutine *c);
+  // Forgets running daemons so that they count as stopped without being
+  // stopped.  Launching them again picks up the running process.
+  void ReleaseDaemons();
   void ResetProcessRestarts();
 
   StateTransition RestartIfPossibleAfterProcessCrash(std::string process_id,

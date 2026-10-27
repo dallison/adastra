@@ -307,6 +307,7 @@ static void ParseProcessOptions(Process *process,
   process->user = options.user();
   process->group = options.group();
   process->cgroup = options.cgroup();
+  process->daemon = options.daemon();
 }
 
 static void ParseModuleOptions(Process *process,
@@ -335,6 +336,7 @@ static void ParseModuleOptions(Process *process,
   process->user = options.user();
   process->group = options.group();
   process->cgroup = options.cgroup();
+  process->daemon = options.daemon();
 }
 
 static bool CheckProcessUniqueness(const Subsystem &subsystem,
@@ -725,6 +727,7 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .interactive = src->interactive,
           .oneshot = src->oneshot,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
       });
       break;
     }
@@ -744,6 +747,7 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .user = src->user,
           .group = src->group,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
           .virtual_process_user = src->virtual_process_user,
           .virtual_process_group = src->virtual_process_group,
       });
@@ -766,6 +770,7 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .user = src->user,
           .group = src->group,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
       });
       break;
     }

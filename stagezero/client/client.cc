@@ -31,7 +31,7 @@ absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
   return TCPClient::Init(addr, name, fill_init, parse_init, co);
 }
 
-absl::StatusOr<std::pair<std::string, int>> Client::LaunchStaticProcessInternal(
+absl::StatusOr<Client::LaunchedProcess> Client::LaunchStaticProcessInternal(
     const std::string &name, const std::string &executable, ProcessOptions opts,
     bool zygote, co::Coroutine *co) {
   if (co == nullptr) {
@@ -61,10 +61,12 @@ absl::StatusOr<std::pair<std::string, int>> Client::LaunchStaticProcessInternal(
         "Failed to launch %s '%s': %s", zygote ? "zygote" : "static process",
         name, launch_resp.error()));
   }
-  return std::make_pair(launch_resp.process_id(), launch_resp.pid());
+  return LaunchedProcess{.process_id = launch_resp.process_id(),
+                         .pid = launch_resp.pid(),
+                         .already_running = launch_resp.already_running()};
 }
 
-absl::StatusOr<std::pair<std::string, int>> Client::LaunchVirtualProcess(
+absl::StatusOr<Client::LaunchedProcess> Client::LaunchVirtualProcess(
     const std::string &name, const std::string &zygote, const std::string &dso,
     const std::string &main_func, ProcessOptions opts, co::Coroutine *co) {
   if (co == nullptr) {
@@ -93,7 +95,9 @@ absl::StatusOr<std::pair<std::string, int>> Client::LaunchVirtualProcess(
     return absl::InternalError(absl::StrFormat(
         "Failed to launch virtual process: %s", launch_resp.error()));
   }
-  return std::make_pair(launch_resp.process_id(), launch_resp.pid());
+  return LaunchedProcess{.process_id = launch_resp.process_id(),
+                         .pid = launch_resp.pid(),
+                         .already_running = launch_resp.already_running()};
 }
 
 void Client::BuildProcessOptions(
@@ -133,6 +137,7 @@ void Client::BuildProcessOptions(
   options->set_critical(opts.critical);
   options->set_cgroup(opts.cgroup);
   options->set_detached(opts.detached);
+  options->set_daemon(opts.daemon);
   if (opts.ns.has_value()) {
     auto *n = options->mutable_ns();
     opts.ns->ToProto(n);
@@ -317,6 +322,30 @@ absl::Status Client::RemoveCgroup(const std::string &cgroup,
   if (!rem_resp.error().empty()) {
     return absl::InternalError(
         absl::StrFormat("Failed to remove cgroup: %s", rem_resp.error()));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status Client::SyncCgroups(const std::vector<Cgroup> &cgroups,
+                                 co::Coroutine *co) {
+  if (co == nullptr) {
+    co = co_;
+  }
+  adastra::stagezero::control::Request req;
+  auto sync = req.mutable_sync_cgroups();
+  for (auto &cgroup : cgroups) {
+    cgroup.ToProto(sync->add_cgroups());
+  }
+
+  adastra::stagezero::control::Response resp;
+  if (absl::Status status = SendRequestReceiveResponse(req, resp, co);
+      !status.ok()) {
+    return status;
+  }
+  auto &sync_resp = resp.sync_cgroups();
+  if (!sync_resp.error().empty()) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to sync cgroups: %s", sync_resp.error()));
   }
   return absl::OkStatus();
 }
