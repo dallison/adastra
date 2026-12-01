@@ -56,13 +56,16 @@ public:
     (void)pipe(stagezero_pipe_);
 
     stagezero_addr_ = toolbelt::InetAddress("localhost", port);
-    stagezero_ = std::make_unique<adastra::stagezero::StageZero>(
-        stagezero_scheduler_, stagezero_addr_, true, "/tmp", "debug", "",
-        stagezero_pipe_[1]);
 
     stagezero_pid_ = fork();
     if (stagezero_pid_ == 0) {
       capcom_thread_.release();
+      // The scheduler must be created in the process that runs it: on macOS
+      // its interrupt fds are kqueues, which a forked child does not inherit.
+      stagezero_scheduler_ = std::make_unique<co::CoroutineScheduler>();
+      stagezero_ = std::make_unique<adastra::stagezero::StageZero>(
+          *stagezero_scheduler_, stagezero_addr_, true, "/tmp", "debug", "",
+          stagezero_pipe_[1]);
       signal(SIGTERM, StageZeroSignalHandler);
       signal(SIGINT, StageZeroSignalHandler);
       // Child process.
@@ -329,9 +332,6 @@ public:
   static const toolbelt::InetAddress &CapcomAddr() { return capcom_addr_; }
 
   static co::CoroutineScheduler &CapcomScheduler() { return capcom_scheduler_; }
-  static co::CoroutineScheduler &StageZeroScheduler() {
-    return stagezero_scheduler_;
-  }
 
   static adastra::capcom::Capcom *Capcom() { return capcom_.get(); }
   static adastra::stagezero::StageZero *StageZero() { return stagezero_.get(); }
@@ -343,7 +343,8 @@ private:
   static std::unique_ptr<std::thread> capcom_thread_;
   static toolbelt::InetAddress capcom_addr_;
 
-  static co::CoroutineScheduler stagezero_scheduler_;
+  // Created in the forked StageZero process.
+  static std::unique_ptr<co::CoroutineScheduler> stagezero_scheduler_;
   static int stagezero_pipe_[2];
   static std::unique_ptr<adastra::stagezero::StageZero> stagezero_;
   static toolbelt::InetAddress stagezero_addr_;
@@ -356,7 +357,7 @@ std::unique_ptr<adastra::capcom::Capcom> CapcomTest::capcom_;
 std::unique_ptr<std::thread> CapcomTest::capcom_thread_;
 toolbelt::InetAddress CapcomTest::capcom_addr_;
 
-co::CoroutineScheduler CapcomTest::stagezero_scheduler_;
+std::unique_ptr<co::CoroutineScheduler> CapcomTest::stagezero_scheduler_;
 int CapcomTest::stagezero_pipe_[2];
 std::unique_ptr<adastra::stagezero::StageZero> CapcomTest::stagezero_;
 toolbelt::InetAddress CapcomTest::stagezero_addr_;
@@ -365,7 +366,9 @@ int CapcomTest::stagezero_pid_;
 void SignalHandler(int sig) {
   printf("Signal %d\n", sig);
   CapcomTest::Capcom()->Stop();
-  CapcomTest::StageZero()->Stop();
+  if (CapcomTest::StageZero() != nullptr) {
+    CapcomTest::StageZero()->Stop();
+  }
   CapcomTest::WaitForStop();
 
   signal(sig, SIG_DFL);
@@ -381,7 +384,9 @@ void SignalQuitHandler(int sig) {
   printf("Signal %d\n", sig);
   CapcomTest::CapcomScheduler().Show();
   CapcomTest::Capcom()->Stop();
-  CapcomTest::StageZero()->Stop();
+  if (CapcomTest::StageZero() != nullptr) {
+    CapcomTest::StageZero()->Stop();
+  }
   CapcomTest::WaitForStop();
 
   signal(sig, SIG_DFL);
