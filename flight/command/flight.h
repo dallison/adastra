@@ -56,7 +56,7 @@ public:
 
 class AlarmsCommand : public Command {
 public:
-  AlarmsCommand() : Command("status") {}
+  AlarmsCommand() : Command("alarms") {}
   absl::Status Execute(flight::client::Client *client, int argc,
                        char **argv) const override;
 };
