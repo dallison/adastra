@@ -490,6 +490,51 @@ absl::Status RemoveCgroup(const std::string &cgroup,
 #endif
 }
 
+absl::StatusOr<bool> CgroupHasOccupants(const std::string &cgroup,
+                                        const std::string &cgroup_root_dir) {
+#if defined(__linux__)
+  if (geteuid() != 0) {
+    // Without root no cgroup directories are made.
+    return false;
+  }
+  std::filesystem::path cgroup_path(
+      cgroup.empty() || cgroup == "/"
+          ? cgroup_root_dir
+          : absl::StrFormat("%s/%s", cgroup_root_dir,
+                            SanitizeCgroupName(cgroup)));
+  std::error_code ec;
+  if (!std::filesystem::exists(cgroup_path, ec)) {
+    return false;
+  }
+  // Each subdirectory of a cgroup is a child cgroup.  A child keeps the
+  // directory from being removed and may hold processes of its own.
+  for (const auto &entry :
+       std::filesystem::directory_iterator(cgroup_path, ec)) {
+    if (entry.is_directory(ec)) {
+      return true;
+    }
+  }
+  if (ec) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to read cgroup %s: %s", cgroup_path.string(), ec.message()));
+  }
+  std::ifstream procs(cgroup_path / "cgroup.procs");
+  if (!procs) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to open %s", (cgroup_path / "cgroup.procs").string()));
+  }
+  std::string line;
+  while (std::getline(procs, line)) {
+    if (!line.empty()) {
+      return true;
+    }
+  }
+  return false;
+#else
+  return false;
+#endif
+}
+
 absl::Status AddToCgroup(const std::string &proc, const std::string &cgroup,
                          int pid, const std::string &cgroup_root_dir,
                          toolbelt::Logger &logger) {

@@ -93,6 +93,9 @@ private:
                              control::LaunchResponse *response,
                              co::Coroutine *c);
 
+  void ReportAlreadyRunning(const Process &existing,
+                            control::LaunchResponse *response);
+
   void HandleStopProcess(const control::StopProcessRequest &req,
                          control::StopProcessResponse *response,
                          co::Coroutine *c);
@@ -134,6 +137,9 @@ private:
   void ListCgroups(const control::ListCgroupsRequest &req,
                    control::ListCgroupsResponse *response,
                    co::Coroutine *c);
+  void HandleSyncCgroups(const control::SyncCgroupsRequest &req,
+                         control::SyncCgroupsResponse *response,
+                         co::Coroutine *c);
   void HandleSetParameter(const control::SetParameterRequest &req,
                           control::SetParameterResponse *response,
                           co::Coroutine *c);

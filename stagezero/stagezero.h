@@ -110,10 +110,19 @@ private:
     if (it == processes_.end()) {
       return absl::InternalError(absl::StrFormat("No such process %s", id));
     }
-    processes_by_name_.erase(proc->Name());
+    RemoveProcessByName(proc);
     processes_.erase(it);
 
     return absl::OkStatus();
+  }
+
+  // Only daemons are in processes_by_name_, and a process that isn't one may
+  // share a daemon's name, so only remove the entry if it is this process.
+  void RemoveProcessByName(const Process *proc) {
+    auto it = processes_by_name_.find(proc->Name());
+    if (it != processes_by_name_.end() && it->second.get() == proc) {
+      processes_by_name_.erase(it);
+    }
   }
 
   void TryRemoveProcess(std::shared_ptr<Process> proc) {
@@ -132,7 +141,7 @@ private:
     const std::string &id = proc->GetId();
     auto it = processes_.find(id);
     if (it != processes_.end()) {
-      processes_by_name_.erase(proc->Name());
+      RemoveProcessByName(proc.get());
       processes_.erase(it);
     }
   }
@@ -170,8 +179,8 @@ private:
     return absl::OkStatus();
   }
 
-  std::shared_ptr<Zygote> FindZygote(const std::string &id) {
-    auto it = zygotes_.find(id);
+  std::shared_ptr<Zygote> FindZygote(const std::string &name) {
+    auto it = zygotes_.find(name);
     if (it == zygotes_.end()) {
       return nullptr;
     }

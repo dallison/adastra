@@ -9,6 +9,7 @@
 #include "toolbelt/clock.h"
 #include "toolbelt/hexdump.h"
 
+#include <algorithm>
 #include <iostream>
 
 namespace adastra::stagezero {
@@ -118,6 +119,10 @@ absl::Status ClientHandler::HandleMessage(const control::Request &req,
     ListCgroups(req.list_cgroups(), resp.mutable_list_cgroups(), c);
     break;
 
+  case control::Request::kSyncCgroups:
+    HandleSyncCgroups(req.sync_cgroups(), resp.mutable_sync_cgroups(), c);
+    break;
+
   case control::Request::kSetParameter:
     HandleSetParameter(req.set_parameter(), resp.mutable_set_parameter(), c);
     break;
@@ -164,16 +169,11 @@ void ClientHandler::HandleLaunchStaticProcess(
     control::LaunchResponse *response, co::Coroutine *c) {
   auto proc = std::make_shared<StaticProcess>(
       GetScheduler(), stagezero_, this->shared_from_this(), std::move(req));
-  auto existing = stagezero_.FindProcessByName(proc->Name());
-  if (existing != nullptr) {
-    // Process already exists so it is already running.  Report an start event
-    // for it.
-    if (absl::Status status = SendProcessStartEvent(existing->GetId());
-        !status.ok()) {
-      response->set_error(
-          absl::StrFormat("Failed to send start event for process %s: %s",
-                          existing->GetId(), status.ToString()));
-    }
+  if (auto existing =
+          proc->IsDaemon() ? stagezero_.FindProcessByName(proc->Name())
+                           : nullptr;
+      existing != nullptr) {
+    ReportAlreadyRunning(*existing, response);
     return;
   }
   absl::Status status = proc->Start(c);
@@ -190,7 +190,24 @@ void ClientHandler::HandleLaunchStaticProcess(
     response->set_error(status.ToString());
     return;
   }
+  // Only daemons are shared by name, and only with launches that are also
+  // daemons.  Processes that aren't daemons may share a name, such as a
+  // oneshot in each of two subsystems, and each is its own process.
+  if (proc->IsDaemon()) {
+    stagezero_.AddProcessByName(proc->Name(), proc);
+  }
   AddProcess(process_id, proc);
+}
+
+void ClientHandler::ReportAlreadyRunning(const Process &existing,
+                                         control::LaunchResponse *response) {
+  // A start event would race with the caller recording the process id from
+  // this response, so none is sent.  The caller marks the process as running
+  // from already_running instead.  Later events for a daemon go to every
+  // client.
+  response->set_process_id(existing.GetId());
+  response->set_pid(existing.GetPid());
+  response->set_already_running(true);
 }
 
 void ClientHandler::HandleLaunchZygote(
@@ -198,16 +215,35 @@ void ClientHandler::HandleLaunchZygote(
     control::LaunchResponse *response, co::Coroutine *c) {
   auto zygote = std::make_shared<Zygote>(GetScheduler(), stagezero_,
                                          shared_from_this(), std::move(req));
-  auto existing = stagezero_.FindProcessByName(zygote->Name());
-  if (existing != nullptr) {
-    // Process already exists so it is already running.  Report an start event
-    // for it.
-    if (absl::Status status = SendProcessStartEvent(existing->GetId());
-        !status.ok()) {
-      response->set_error(
-          absl::StrFormat("Failed to send start event for process %s: %s",
-                          existing->GetId(), status.ToString()));
+  // Every zygote is registered by name, daemon or not, so a relaunch is
+  // checked against the zygote map.  Forking beside a running zygote would
+  // leave two answering to one name.
+  if (std::shared_ptr<Zygote> existing = stagezero_.FindZygote(zygote->Name());
+      existing != nullptr) {
+    if (existing->IsDaemon() != zygote->IsDaemon()) {
+      // Sharing would leave a daemon stopped by a client that thinks it
+      // owns it, or the reverse.
+      response->set_error(absl::StrFormat(
+          "Zygote %s is already running %s a daemon", zygote->Name(),
+          existing->IsDaemon() ? "as" : "but not as"));
+      return;
     }
+    if (!existing->IsDaemon() && !processes_.contains(existing->GetId())) {
+      // Events for a zygote that isn't a daemon only go to the client that
+      // launched it, so another client told it was running would never hear
+      // it stop.
+      response->set_error(absl::StrFormat(
+          "Zygote %s was launched by another client", zygote->Name()));
+      return;
+    }
+    if (!existing->IsReadyToSpawn()) {
+      // The caller would mark it running and then fail to spawn anything in
+      // it.  A retry will find it ready.
+      response->set_error(absl::StrFormat(
+          "Zygote %s has not finished starting", zygote->Name()));
+      return;
+    }
+    ReportAlreadyRunning(*existing, response);
     return;
   }
   absl::Status status = zygote->Start(c);
@@ -224,6 +260,9 @@ void ClientHandler::HandleLaunchZygote(
     response->set_error(status.ToString());
     return;
   }
+  if (zygote->IsDaemon()) {
+    stagezero_.AddProcessByName(zygote->Name(), zygote);
+  }
   AddProcess(process_id, zygote);
 }
 
@@ -232,16 +271,11 @@ void ClientHandler::HandleLaunchVirtualProcess(
     control::LaunchResponse *response, co::Coroutine *c) {
   auto proc = std::make_shared<VirtualProcess>(
       GetScheduler(), stagezero_, shared_from_this(), std::move(req));
-  auto existing = stagezero_.FindProcessByName(proc->Name());
-  if (existing != nullptr) {
-    // Process already exists so it is already running.  Report an start event
-    // for it.
-    if (absl::Status status = SendProcessStartEvent(existing->GetId());
-        !status.ok()) {
-      response->set_error(
-          absl::StrFormat("Failed to send start event for process %s: %s",
-                          existing->GetId(), status.ToString()));
-    }
+  if (auto existing =
+          proc->IsDaemon() ? stagezero_.FindProcessByName(proc->Name())
+                           : nullptr;
+      existing != nullptr) {
+    ReportAlreadyRunning(*existing, response);
     return;
   }
   absl::Status status = proc->Start(c);
@@ -256,6 +290,9 @@ void ClientHandler::HandleLaunchVirtualProcess(
       !status.ok()) {
     response->set_error(status.ToString());
     return;
+  }
+  if (proc->IsDaemon()) {
+    stagezero_.AddProcessByName(proc->Name(), proc);
   }
   AddProcess(process_id, proc);
 }
@@ -395,11 +432,12 @@ absl::Status ClientHandler::SendTelemetryStatusEvent(
 
 void ClientHandler::KillAllProcesses() {
   // Copy all processes out of the processes_ map as we will
-  // be removing them as they are killed.
+  // be removing them as they are killed.  Detached processes and daemons
+  // outlive the client that launched them.
   std::vector<std::shared_ptr<Process>> procs;
 
   for (auto & [ id, proc ] : processes_) {
-    if (!proc->IsDetached()) {
+    if (!proc->IsDetached() && !proc->IsDaemon()) {
       procs.push_back(proc);
     }
   }
@@ -464,6 +502,12 @@ void ClientHandler::HandleAddCgroup(const control::AddCgroupRequest &req,
   Cgroup cgroup;
   cgroup.FromProto(req.cgroup());
 
+  // The early boot supervisor registers cgroups before capcom adds the same
+  // ones, so adding a cgroup again with the same settings succeeds.
+  if (Cgroup *existing = stagezero_.FindCgroup(req.cgroup().name());
+      existing != nullptr && *existing == cgroup) {
+    return;
+  }
   if (!stagezero_.AddCgroup(req.cgroup().name(), cgroup)) {
     response->set_error(absl::StrFormat(
         "Failed to add cgroup '%s' as it already exists", req.cgroup().name()));
@@ -479,6 +523,23 @@ void ClientHandler::HandleAddCgroup(const control::AddCgroupRequest &req,
 void ClientHandler::HandleRemoveCgroup(const control::RemoveCgroupRequest &req,
                                        control::RemoveCgroupResponse *response,
                                        co::Coroutine *c) {
+  // A cgroup that still has processes in it, such as daemons started by the
+  // early boot supervisor, stays in place and registered.
+  absl::StatusOr<bool> occupied =
+      CgroupHasOccupants(req.cgroup(), stagezero_.cgroup_root_dir_);
+  if (!occupied.ok()) {
+    response->set_error(absl::StrFormat("Failed to inspect cgroup %s: %s",
+                                        req.cgroup(),
+                                        occupied.status().ToString()));
+    return;
+  }
+  if (*occupied) {
+    GetLogger().Log(toolbelt::LogLevel::kInfo,
+                    "Keeping cgroup %s as processes or child cgroups are "
+                    "still in it",
+                    req.cgroup().c_str());
+    return;
+  }
   if (absl::Status status = stagezero_.RemoveCgroup(req.cgroup());
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to remove cgroup %s: %s",
@@ -533,6 +594,78 @@ void ClientHandler::ListCgroups(const control::ListCgroupsRequest &req,
         auto c = response->add_cgroups();
         cgroup.ToProto(c);
     });
+}
+
+void ClientHandler::HandleSyncCgroups(const control::SyncCgroupsRequest &req,
+                                      control::SyncCgroupsResponse *response,
+                                      co::Coroutine *c) {
+  std::vector<Cgroup> desired;
+  desired.reserve(req.cgroups_size());
+  for (auto &cg : req.cgroups()) {
+    Cgroup cgroup;
+    cgroup.FromProto(cg);
+    desired.push_back(std::move(cgroup));
+  }
+  // Sorting by name puts parents before their children, which the kernel
+  // needs as it doesn't create intermediate cgroup directories.
+  std::stable_sort(
+      desired.begin(), desired.end(),
+      [](const Cgroup &a, const Cgroup &b) { return a.name < b.name; });
+  desired.erase(std::unique(desired.begin(), desired.end(),
+                            [](const Cgroup &a, const Cgroup &b) {
+                              return a.name == b.name;
+                            }),
+                desired.end());
+
+  std::vector<std::string> unwanted;
+  stagezero_.ListCgroups([&desired, &unwanted](const Cgroup &cgroup) {
+    if (std::none_of(desired.begin(), desired.end(), [&](const Cgroup &d) {
+          return d.name == cgroup.name;
+        })) {
+      unwanted.push_back(cgroup.name);
+    }
+  });
+  // Children go before their parents.  Removal is best effort so that a busy
+  // cgroup doesn't stop the rest from being set up.
+  std::sort(unwanted.rbegin(), unwanted.rend());
+  for (auto &name : unwanted) {
+    absl::StatusOr<bool> occupied =
+        CgroupHasOccupants(name, stagezero_.cgroup_root_dir_);
+    if (!occupied.ok() || *occupied) {
+      GetLogger().Log(toolbelt::LogLevel::kInfo,
+                      "SyncCgroups: keeping cgroup %s: %s", name.c_str(),
+                      occupied.ok() ? "processes or child cgroups are in it"
+                                    : occupied.status().ToString().c_str());
+      continue;
+    }
+    if (absl::Status status = stagezero_.UnregisterCgroup(name); !status.ok()) {
+      GetLogger().Log(toolbelt::LogLevel::kWarning,
+                      "SyncCgroups: failed to remove cgroup %s: %s",
+                      name.c_str(), status.ToString().c_str());
+      continue;
+    }
+    (void)stagezero_.RemoveCgroup(name);
+  }
+
+  for (auto &cgroup : desired) {
+    if (Cgroup *existing = stagezero_.FindCgroup(cgroup.name);
+        existing != nullptr && *existing == cgroup) {
+      continue;
+    }
+    if (absl::Status status = stagezero_.RegisterCgroup(cgroup, c);
+        !status.ok()) {
+      response->set_error(absl::StrFormat("Failed to register cgroup %s: %s",
+                                          cgroup.name, status.ToString()));
+      return;
+    }
+    // Registering can yield to other clients, which may change the map.
+    if (Cgroup *existing = stagezero_.FindCgroup(cgroup.name);
+        existing != nullptr) {
+      *existing = cgroup;
+    } else {
+      stagezero_.AddCgroup(cgroup.name, cgroup);
+    }
+  }
 }
 
 void ClientHandler::HandleSetParameter(const control::SetParameterRequest &req,

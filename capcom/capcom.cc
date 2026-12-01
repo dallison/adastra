@@ -172,25 +172,17 @@ absl::Status Capcom::ConnectUmbilical(const std::string &compute,
   // Upload all the parameters to stagezero.
   std::vector<parameters::Parameter> parameters =
       parameters_.GetAllParameters();
-  if (parameters.empty()) {
-    // No parameters, but StageZero might have some from the last time we
-    // connected, delete them.
-    if (absl::Status s = umbilical->GetClient()->DeleteParameters({}, nullptr);
-        !s.ok()) {
+  // With no parameters, leave StageZero's parameters alone as the early boot
+  // supervisor might have uploaded some.
+  if (!parameters.empty()) {
+    if (absl::Status status =
+            umbilical->GetClient()->UploadParameters(parameters, nullptr);
+        !status.ok()) {
       umbilical->Disconnect();
       return absl::InternalError(absl::StrFormat(
-          "Failed to delete parameters from compute %s: %s",
-          umbilical->GetCompute()->name.c_str(), s.ToString().c_str()));
+          "Failed to upload parameters to compute %s: %s",
+          umbilical->GetCompute()->name.c_str(), status.ToString().c_str()));
     }
-  }
-  // Send the parameters to the client.
-  if (absl::Status status =
-          umbilical->GetClient()->UploadParameters(parameters, nullptr);
-      !status.ok()) {
-    umbilical->Disconnect();
-    return absl::InternalError(absl::StrFormat(
-        "Failed to upload parameters to compute %s: %s",
-        umbilical->GetCompute()->name.c_str(), status.ToString().c_str()));
   }
 
   // Add all global symbols to stagezero.
@@ -772,46 +764,21 @@ absl::Status
 Capcom::RegisterComputeCgroups(std::shared_ptr<stagezero::Client> client,
                                std::shared_ptr<Compute> compute,
                                co::Coroutine *c) {
-   // Get the current cgroups on the compute.
-    absl::StatusOr<std::vector<Cgroup>> existing_cgroups = client->ListCgroups();
-    if (!existing_cgroups.ok()) {
-        return absl::InternalError(absl::StrFormat(
-            "Failed to list cgroups on compute %s: %s", compute->name,
-            existing_cgroups.status().ToString()));
-    }
-    // If there are cgroups, remove any that are not in the list of cgroups in the compute
-    // configuration.
-    for (auto& cgroup : *existing_cgroups) {
-        auto cg = compute->FindCgroup(cgroup.name);
-        if (cg != nullptr) {
-            // Cgroup is know, but if it's not the same as the one we have, remove it.
-            if (*cg == cgroup) {
-                continue;
-            }
-        }
-        // Remove the cgroup but don't worry if it fails.
-        client->RemoveCgroup(cgroup.name).IgnoreError();
-    }
-
-    // Now add all the cgroups that are not already there.
-    // These are ordered by name so that the parents are created
-    // before the children.
-    for (auto& [name, cgroup] : compute->cgroups) {
-        bool cgroup_present = false;
-        for (auto& cg : *existing_cgroups) {
-            if (cg.name == name) {
-                cgroup_present = true;
-                break;
-            }
-        }
-        if (cgroup_present) {
-            continue;
-        }
-        if (auto status = client->RegisterCgroup(*cgroup, nullptr);
-            !status.ok()) {
-            return status;
-        }
-    }
+  // With no cgroups configured, leave alone any that StageZero already has,
+  // such as those set up by the early boot supervisor.
+  if (compute->cgroups.empty()) {
+    return absl::OkStatus();
+  }
+  std::vector<Cgroup> cgroups;
+  cgroups.reserve(compute->cgroups.size());
+  for (auto &[name, cgroup] : compute->cgroups) {
+    cgroups.push_back(*cgroup);
+  }
+  if (absl::Status status = client->SyncCgroups(cgroups, c); !status.ok()) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to sync cgroups on compute %s: %s",
+                        compute->name, status.ToString()));
+  }
   return absl::OkStatus();
 }
 

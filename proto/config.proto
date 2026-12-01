@@ -136,6 +136,25 @@ message ProcessOptions {
   KernelSchedulerPolicy kernel_scheduler_policy = 22;  // Scheduler to use.
 
   CapabilitySet capabilities = 23;                     // Capabilities ()
+
+  // Zygotes only.  User and group for the virtual processes this zygote
+  // spawns that don't set their own user.  Empty means they run as the
+  // zygote's user and group.  Setting virtual_process_group without
+  // virtual_process_user is rejected.
+  string virtual_process_user = 24;
+  string virtual_process_group = 25;
+
+  // A daemon outlives the client that launched it and the subsystems that
+  // refer to it.  StageZero doesn't kill it when its client disconnects and
+  // sends its start and stop events to every client.  Launching a daemon with
+  // the name of one that is running returns the running one rather than
+  // starting another.  Capcom doesn't stop it when a subsystem that refers to
+  // it goes offline; it is only stopped by an explicit StopProcess, or when
+  // StageZero exits.
+  //
+  // This is how a process started by the early boot supervisor (see
+  // early_boot/README.md) is shared with capcom.
+  bool daemon = 26;
 }
 
 message StaticProcess { string executable = 1; }

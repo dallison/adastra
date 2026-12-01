@@ -73,6 +73,7 @@ cc_binary(
     ],
     deps = [
         ":stagezero_lib",
+        "//early_boot",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/flags:parse",
     ],

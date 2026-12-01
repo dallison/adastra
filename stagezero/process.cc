@@ -213,6 +213,7 @@ StaticProcess::StaticProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   if (req.opts().has_ns()) {
     Namespace n;
     n.FromProto(req.opts().ns());
@@ -285,7 +286,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
         // Send start event to client.
         if (send_start_event) {
           absl::Status eventStatus;
-          if (proc->IsDetached()) {
+          if (proc->SendsEventsToAllClients()) {
             eventStatus =
                 proc->GetStageZero().SendProcessStartEvent(proc->GetId());
           } else {
@@ -323,7 +324,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
         absl::Status eventStatus;
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {
@@ -425,6 +426,30 @@ absl::Status WriteToProcess(int fd, const char *buf, size_t len,
     buf += n;
   }
   return absl::OkStatus();
+}
+
+// Channel streams are not redirected to a fixed fd.  The process is told
+// the fd through an environment variable instead.
+static bool IsChannelStream(proto::StreamControl::Disposition disposition) {
+  switch (disposition) {
+  case proto::StreamControl::NOTIFY:
+  case proto::StreamControl::PARAMETERS_READ:
+  case proto::StreamControl::PARAMETERS_WRITE:
+  case proto::StreamControl::PARAMETERS_EVENTS:
+  case proto::StreamControl::TELEMETRY_READ:
+  case proto::StreamControl::TELEMETRY_WRITE:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// StageZero keeps the other end of the pipe for these streams, so the
+// process must close its copy.
+static bool StageZeroHoldsPipeEnd(
+    proto::StreamControl::Disposition disposition) {
+  return disposition == proto::StreamControl::CLIENT ||
+         IsChannelStream(disposition);
 }
 
 static void DefaultStreamDirections(std::shared_ptr<StreamInfo> stream) {
@@ -1036,12 +1061,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         // the process what it is via an environment variable.
         // For other streams, we redirect to the given file descriptor
         // number and close the duplicated file descriptor.
-        if (stream->disposition != proto::StreamControl::NOTIFY &&
-            stream->disposition != proto::StreamControl::PARAMETERS_READ &&
-            stream->disposition != proto::StreamControl::PARAMETERS_WRITE &&
-            stream->disposition != proto::StreamControl::PARAMETERS_EVENTS &&
-            stream->disposition != proto::StreamControl::TELEMETRY_READ &&
-            stream->disposition != proto::StreamControl::TELEMETRY_WRITE) {
+        if (!IsChannelStream(stream->disposition)) {
           if (stream->disposition == proto::StreamControl::FILENAME) {
             // For files, we have deferred the open until we know the pid
             // of the process.  This is because it's likely that the
@@ -1088,13 +1108,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
           fd.Reset();
         }
 
-        if (stream->disposition == proto::StreamControl::CLIENT ||
-            stream->disposition == proto::StreamControl::NOTIFY ||
-            stream->disposition == proto::StreamControl::PARAMETERS_READ ||
-            stream->disposition == proto::StreamControl::PARAMETERS_WRITE ||
-            stream->disposition == proto::StreamControl::PARAMETERS_EVENTS ||
-            stream->disposition == proto::StreamControl::TELEMETRY_READ ||
-            stream->disposition == proto::StreamControl::TELEMETRY_WRITE) {
+        if (StageZeroHoldsPipeEnd(stream->disposition)) {
           // Close the duplicated other end of the pipes.
           toolbelt::FileDescriptor &fd =
               stream->direction == proto::StreamControl::OUTPUT
@@ -1671,6 +1685,14 @@ absl::Status Process::CloseFileDescriptor(int fd) {
 }
 
 absl::Status Zygote::Start(co::Coroutine *c) {
+  // Spawn only applies virtual_process_group alongside virtual_process_user.
+  if (req_.opts().virtual_process_user().empty() &&
+      !req_.opts().virtual_process_group().empty()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Zygote %s sets virtual_process_group without virtual_process_user",
+        Name()));
+  }
+
   // Open a listening Unix Domain Socket for the zygote to connect to.
   toolbelt::UnixSocket listen_socket;
 
@@ -1728,7 +1750,10 @@ absl::Status Zygote::Start(co::Coroutine *c) {
     }
     client->Log(proc->Name(), toolbelt::LogLevel::kDebug,
                 "Zygote control socket open");
-    absl::Status eventStatus = client->SendProcessStartEvent(proc->GetId());
+    absl::Status eventStatus =
+        proc->SendsEventsToAllClients()
+            ? proc->GetStageZero().SendProcessStartEvent(proc->GetId())
+            : client->SendProcessStartEvent(proc->GetId());
     if (!eventStatus.ok()) {
       client->Log(proc->Name(), toolbelt::LogLevel::kError, "%s\n",
                   eventStatus.ToString().c_str());
@@ -2086,8 +2111,18 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
     *n = req.opts().ns();
   }
 
-  spawn.set_user(req.opts().user());
-  spawn.set_group(req.opts().group());
+  // A virtual process that names no user takes the zygote's virtual process
+  // user and group.  One that names a user but no group keeps that user's
+  // primary group.
+  if (req.opts().user().empty()) {
+    spawn.set_user(req_.opts().virtual_process_user());
+    spawn.set_group(req.opts().group().empty()
+                        ? req_.opts().virtual_process_group()
+                        : req.opts().group());
+  } else {
+    spawn.set_user(req.opts().user());
+    spawn.set_group(req.opts().group());
+  }
   spawn.set_cgroup(req.opts().cgroup());
 
   for (auto cpu : req.opts().cpus()) {
@@ -2147,6 +2182,7 @@ VirtualProcess::VirtualProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   critical_ = req.opts().critical();
   if (req.opts().has_ns()) {
     Namespace n;
@@ -2225,7 +2261,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
         absl::Status eventStatus;
         if (vproc->WaitForReadiness(c2)) {
           // Send start event to client.
-          if (proc->IsDetached()) {
+          if (proc->SendsEventsToAllClients()) {
             eventStatus =
                 proc->GetStageZero().SendProcessStartEvent(proc->GetId());
           } else {
@@ -2262,7 +2298,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
                       "Virtual process %s received signal %d \"%s\"",
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {
