@@ -1,3 +1,7 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
@@ -27,6 +31,7 @@ cc_library(
         "//stagezero/client",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/container:node_hash_map",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
@@ -55,6 +60,9 @@ cc_test(
     name = "capcom_test",
     size = "medium",
     srcs = ["capcom_test.cc"],
+    # Runs StageZero and Capcom servers on the fixed ports 6522 and 6523, as
+    # does client_test.
+    tags = ["exclusive"],
     data = [
         "//stagezero/zygote:standard_zygote",
         "//testdata:echo",
@@ -80,5 +88,19 @@ cc_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest",
         "@coroutines//:co",
+    ],
+)
+
+cc_test(
+    name = "umbilical_test",
+    size = "small",
+    srcs = ["umbilical_test.cc"],
+    deps = [
+        ":capcom_lib",
+        "//stagezero/client",
+        "@com_google_absl//absl/status",
+        "@com_google_googletest//:gtest_main",
+        "@coroutines//:co",
+        "@toolbelt//toolbelt",
     ],
 )

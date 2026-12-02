@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -17,7 +18,7 @@
 #include "stagezero/symbols.h"
 
 #include "client/client.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "toolbelt/triggerfd.h"
 #include <assert.h>
 #include <chrono>

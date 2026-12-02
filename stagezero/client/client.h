@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -15,7 +16,7 @@
 #include "common/stream.h"
 #include "common/tcp_client.h"
 #include "common/vars.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "proto/config.pb.h"
 #include "proto/control.pb.h"
 #include "stagezero/telemetry/telemetry.h"
@@ -46,13 +47,18 @@ struct ProcessOptions {
   adastra::Terminal interactive_terminal;
   std::string user;
   std::string group;
-  bool critical;
+  bool critical = false;
   std::string cgroup;
-  bool detached;
+  bool detached = false;
+  // See ProcessOptions.daemon in config.proto.
+  bool daemon = false;
   std::optional<Namespace> ns;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;
   CapabilitySet capabilities;
+  // Zygotes only.  See virtual_process_user in config.proto.
+  std::string virtual_process_user;
+  std::string virtual_process_group;
 };
 
 class Client : public adastra::TCPClient<control::Request, control::Response,
@@ -89,16 +95,22 @@ public:
     return *event;
   }
 
-  // Returns a pair containing a unique string process-id and the PID of
-  // the running process.
-  absl::StatusOr<std::pair<std::string, int>>
+  struct LaunchedProcess {
+    std::string process_id; // Unique ID for the process.
+    int pid = 0;
+    // The launch named a daemon that was already running, so no start event
+    // follows.  See LaunchResponse.already_running in control.proto.
+    bool already_running = false;
+  };
+
+  absl::StatusOr<LaunchedProcess>
   LaunchStaticProcess(const std::string &name, const std::string &executable,
                       ProcessOptions opts = {}, co::Coroutine *co = nullptr) {
     return LaunchStaticProcessInternal(name, executable, std::move(opts), false,
                                        co);
   }
 
-  absl::StatusOr<std::pair<std::string, int>>
+  absl::StatusOr<LaunchedProcess>
   LaunchZygote(const std::string &name, const std::string &executable,
                ProcessOptions opts = {}, co::Coroutine *co = nullptr) {
     // Zygotes always notify.
@@ -111,13 +123,13 @@ public:
   }
 
   // Launch a virtual process loaded from a shared library.
-  absl::StatusOr<std::pair<std::string, int>>
+  absl::StatusOr<LaunchedProcess>
   LaunchVirtualProcess(const std::string &name, const std::string &zygote,
                        const std::string &dso, const std::string &main_func,
                        ProcessOptions opts = {}, co::Coroutine *co = nullptr);
 
   // Launch a virtual process that is linked with the zygote.
-  absl::StatusOr<std::pair<std::string, int>>
+  absl::StatusOr<LaunchedProcess>
   LaunchVirtualProcess(const std::string &name, const std::string &zygote,
                        const std::string &main_func, ProcessOptions opts = {},
                        co::Coroutine *co = nullptr) {
@@ -145,6 +157,10 @@ public:
                               co::Coroutine *co = nullptr);
   absl::Status RemoveCgroup(const std::string &cgroup,
                             co::Coroutine *co = nullptr);
+  // Makes StageZero's cgroups match `cgroups`.  See SyncCgroupsRequest in
+  // control.proto.
+  absl::Status SyncCgroups(const std::vector<Cgroup> &cgroups,
+                           co::Coroutine *co = nullptr);
   absl::Status FreezeCgroup(const std::string &cgroup,
                             co::Coroutine *co = nullptr);
   absl::Status ThawCgroup(const std::string &cgroup,
@@ -171,7 +187,7 @@ public:
                        co::Coroutine *c = nullptr);
 
 private:
-  absl::StatusOr<std::pair<std::string, int>> LaunchStaticProcessInternal(
+  absl::StatusOr<LaunchedProcess> LaunchStaticProcessInternal(
       const std::string &name, const std::string &executable,
       ProcessOptions opts, bool zygote, co::Coroutine *co);
 

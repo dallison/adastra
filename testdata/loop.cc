@@ -19,12 +19,20 @@ int main(int argc, char **argv) {
 
   bool ignore_signal = false;
   bool exit_before_notify = false;
+  int exit_status = 0;
+  int notify_delay_ms = 0;
   printf("Running\n");
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "ignore_signal") == 0) {
       ignore_signal = true;
     } else if (strcmp(argv[i], "exit_before_notify") == 0) {
       exit_before_notify = true;
+    } else if (strcmp(argv[i], "exit_status") == 0 && i + 1 < argc) {
+      exit_status = atoi(argv[++i]);
+    } else if (strcmp(argv[i], "notify_delay_ms") == 0 && i + 1 < argc) {
+      // Hold the ready notification so a test can watch this process while
+      // it is starting.
+      notify_delay_ms = atoi(argv[++i]);
     }
   }
   if (ignore_signal) {
@@ -37,7 +45,10 @@ int main(int argc, char **argv) {
 
   if (exit_before_notify) {
     printf("Exiting before notify\n");
-    return 0;
+    return exit_status;
+  }
+  if (notify_delay_ms > 0) {
+    usleep(useconds_t(notify_delay_ms) * 1000);
   }
   char *notify = getenv("STAGEZERO_NOTIFY_FD");
   if (notify != nullptr) {

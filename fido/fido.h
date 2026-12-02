@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -15,7 +16,7 @@
 #include "fido/subsystems.h"
 
 #include "absl/container/flat_hash_set.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "toolbelt/sockets.h"
 
 #include <memory>

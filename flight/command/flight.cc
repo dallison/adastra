@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "flight/command/flight.h"
 #include "absl/flags/flag.h"
@@ -22,7 +23,11 @@
 
 ABSL_FLAG(std::string, hostname, "localhost",
           "Flight Director hostname (or IP address)");
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 514, "Flight Director listening port");
+#else
 ABSL_FLAG(int, port, 6524, "Flight Director listening port");
+#endif
 ABSL_FLAG(std::string, log_level, "debug",
           "Log level (verbose, debug, info, warning, error)");
 

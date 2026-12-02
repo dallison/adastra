@@ -1,3 +1,6 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
@@ -21,6 +24,8 @@ cc_library(
         "//proto:log_cc_proto",
         "//proto:telemetry_cc_proto",
         "//stagezero/telemetry",
+        "//stagezero/telemetry:telemetry_common",
+        "//stagezero/telemetry:telemetry_fd",
         "//stagezero/zygote:zygote_core",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
@@ -70,6 +75,7 @@ cc_binary(
     ],
     deps = [
         ":stagezero_lib",
+        "//early_boot",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/flags:parse",
     ],

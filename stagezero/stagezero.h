@@ -1,11 +1,14 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_format.h"
 #include "common/cgroup.h"
 #include "common/parameters.h"
 #include "stagezero/process.h"
@@ -54,10 +57,15 @@ private:
   void CloseHandler(std::shared_ptr<ClientHandler> handler);
   void ListenerCoroutine(toolbelt::TCPSocket &listen_socket, co::Coroutine *c);
 
-  bool AddProcess(std::string id, std::shared_ptr<Process> process) {
+  absl::Status AddProcess(std::string id, std::shared_ptr<Process> process) {
     auto [it, inserted] =
         processes_.emplace(std::make_pair(std::move(id), std::move(process)));
-    return inserted;
+    if (!inserted) {
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Process id '%s' is already registered to '%s' (pid %d)", it->first,
+          it->second->Name(), it->second->GetPid()));
+    }
+    return absl::OkStatus();
   }
 
   bool AddProcessByName(std::string name, std::shared_ptr<Process> process) {
@@ -66,15 +74,21 @@ private:
     return inserted;
   }
 
-  bool AddZygote(std::string name, std::string id,
-                 std::shared_ptr<Zygote> zygote) {
-    bool p_inserted = AddProcess(id, zygote);
-    if (!p_inserted) {
-      return false;
+  absl::Status AddZygote(std::string name, std::string id,
+                         std::shared_ptr<Zygote> zygote) {
+    const int forked_pid = zygote->GetPid();
+    if (absl::Status status = AddProcess(id, zygote); !status.ok()) {
+      return status;
     }
 
     auto [it, z_inserted] = zygotes_.emplace(name, zygote);
-    return z_inserted;
+    if (!z_inserted) {
+      return absl::AlreadyExistsError(absl::StrFormat(
+          "Zygote '%s' is already registered to process '%s' (pid %d); this "
+          "launch forked pid %d",
+          it->first, it->second->GetId(), it->second->GetPid(), forked_pid));
+    }
+    return absl::OkStatus();
   }
 
   bool AddVirtualProcess(int pid, std::shared_ptr<Process> proc) {
@@ -97,10 +111,19 @@ private:
     if (it == processes_.end()) {
       return absl::InternalError(absl::StrFormat("No such process %s", id));
     }
-    processes_by_name_.erase(proc->Name());
+    RemoveProcessByName(proc);
     processes_.erase(it);
 
     return absl::OkStatus();
+  }
+
+  // Only daemons are in processes_by_name_, and a process that isn't one may
+  // share a daemon's name, so only remove the entry if it is this process.
+  void RemoveProcessByName(const Process *proc) {
+    auto it = processes_by_name_.find(proc->Name());
+    if (it != processes_by_name_.end() && it->second.get() == proc) {
+      processes_by_name_.erase(it);
+    }
   }
 
   void TryRemoveProcess(std::shared_ptr<Process> proc) {
@@ -119,7 +142,7 @@ private:
     const std::string &id = proc->GetId();
     auto it = processes_.find(id);
     if (it != processes_.end()) {
-      processes_by_name_.erase(proc->Name());
+      RemoveProcessByName(proc.get());
       processes_.erase(it);
     }
   }
@@ -157,8 +180,8 @@ private:
     return absl::OkStatus();
   }
 
-  std::shared_ptr<Zygote> FindZygote(const std::string &id) {
-    auto it = zygotes_.find(id);
+  std::shared_ptr<Zygote> FindZygote(const std::string &name) {
+    auto it = zygotes_.find(name);
     if (it == zygotes_.end()) {
       return nullptr;
     }

@@ -1,13 +1,17 @@
+// Portions of this file are contributed by General Motors.
+
 #pragma once
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "proto/telemetry.pb.h"
+#include "stagezero/telemetry/telemetry_common.h"
 #include "toolbelt/sockets.h"
 #include "toolbelt/triggerfd.h"
+#include <atomic>
 #include <chrono>
 #include <poll.h>
 
@@ -157,7 +161,7 @@ public:
   // user.  This can be used outside of coroutine-aware programs (like in a
   // thread).  The Run() method will block until the telemetry system is
   // shutdown.
-  Telemetry() { Init(local_scheduler_, &local_coroutines_); }
+  Telemetry() { Init(EnvironmentFd(), local_scheduler_, &local_coroutines_); }
 
   // Specialized case where the telemetry is running in the provided scheduler.
   // You can pass 'coroutines' if your program holds onto coroutines in a
@@ -166,8 +170,18 @@ public:
   Telemetry(co::CoroutineScheduler &scheduler,
             absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines =
                 nullptr) {
-    Init(scheduler, coroutines);
+    Init(EnvironmentFd(), scheduler, coroutines);
   }
+
+  // The constructors above use the socket named by STAGEZERO_TELEMETRY_FD.
+  // These use a duplicate of 'fd' instead, which must be a telemetry socket
+  // (see telemetry_common.h).  The caller keeps 'fd'.
+  static absl::StatusOr<std::unique_ptr<Telemetry>>
+  Create(const toolbelt::FileDescriptor &fd);
+  static absl::StatusOr<std::unique_ptr<Telemetry>>
+  Create(const toolbelt::FileDescriptor &fd, co::CoroutineScheduler &scheduler,
+         absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines =
+             nullptr);
 
   ~Telemetry() = default;
 
@@ -185,8 +199,13 @@ public:
 
   // Ask the telemetry system to shutdown.  This will cause all our
   // coroutines to stop and, if we are in our own scheduler, the Run() method to
-  // return.
-  void Shutdown() { shutdown_fd_.Trigger(); }
+  // return.  Safe to call from a thread other than the scheduler's.  The
+  // telemetry socket stays open until destruction: a coroutine may still be
+  // waiting on it, and closing it here would race its wakeup.
+  void Shutdown() {
+    running_ = false;
+    shutdown_fd_.Trigger();
+  }
 
   // Add a telemetry module to the system.
   void AddModule(std::shared_ptr<TelemetryModule> module) {
@@ -198,10 +217,13 @@ public:
     return SendStatus(status.AsProto(), c);
   }
 
+  // Sends one status as a single packet.  If the socket is full, this yields
+  // with a coroutine and blocks without one.
   absl::Status SendStatus(const adastra::proto::telemetry::Status &status,
                           co::Coroutine *c = nullptr);
 
-  bool IsOpen() const { return read_fd_.Valid() && write_fd_.Valid(); }
+  bool IsOpen() const { return fd_.Valid(); }
+  int Fd() const { return fd_.Fd(); }
 
   // Call the callback every 'period' nanoseconds.
   void CallEvery(std::chrono::nanoseconds period,
@@ -217,7 +239,16 @@ public:
   }
 
 private:
-  void Init(co::CoroutineScheduler &scheduler,
+  struct FromFd {};
+  Telemetry(FromFd, toolbelt::FileDescriptor fd,
+            co::CoroutineScheduler *scheduler,
+            absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines);
+
+  // Returns a duplicate of the socket named by STAGEZERO_TELEMETRY_FD, or an
+  // invalid descriptor if there is none.
+  static toolbelt::FileDescriptor EnvironmentFd();
+
+  void Init(toolbelt::FileDescriptor fd, co::CoroutineScheduler &scheduler,
             absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines);
 
   bool Wait(co::Coroutine *c);
@@ -236,10 +267,10 @@ private:
 
   absl::flat_hash_set<std::unique_ptr<co::Coroutine>> local_coroutines_;
 
-  toolbelt::FileDescriptor read_fd_;
-  toolbelt::FileDescriptor write_fd_;
+  toolbelt::FileDescriptor fd_;
+  TelemetryReceiveBuffer receive_buffer_;
   toolbelt::TriggerFd shutdown_fd_;
-  bool running_ = false;
+  std::atomic<bool> running_ = false;
   absl::flat_hash_map<std::string, std::shared_ptr<TelemetryModule>> modules_;
 };
 

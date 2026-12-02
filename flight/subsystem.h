@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -34,6 +35,7 @@ struct Process {
   bool interactive = false;
   bool oneshot = false;
   std::string cgroup;
+  bool daemon = false;
   
   virtual ~Process() = default;
   virtual ProcessType Type() const = 0;
@@ -45,6 +47,8 @@ struct StaticProcess : public Process {
 };
 
 struct Zygote : public StaticProcess {
+  std::string virtual_process_user;
+  std::string virtual_process_group;
   ProcessType Type() const override { return ProcessType::kZygote; }
 };
 

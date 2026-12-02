@@ -1,4 +1,42 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "telemetry_common",
+    srcs = [
+        "telemetry_common.cc",
+    ],
+    hdrs = [
+        "telemetry_common.h",
+    ],
+    deps = [
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
+        "@com_google_protobuf//:protobuf",
+        "@coroutines//:co",
+        "@toolbelt//toolbelt",
+    ],
+)
+
+cc_library(
+    name = "telemetry_fd",
+    srcs = [
+        "telemetry_fd.cc",
+    ],
+    hdrs = [
+        "telemetry_fd.h",
+    ],
+    deps = [
+        ":telemetry_common",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
 
 cc_library(
     name = "telemetry",
@@ -9,12 +47,95 @@ cc_library(
         "telemetry.h",
     ],
     deps = [
+        ":telemetry_common",
+        ":telemetry_fd",
         "//proto:telemetry_cc_proto",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
         "@coroutines//:co",
         "@toolbelt//toolbelt",
+    ],
+)
+
+cc_library(
+    name = "telemetry_test_utils",
+    testonly = True,
+    srcs = [
+        "telemetry_test_utils.cc",
+    ],
+    hdrs = [
+        "telemetry_test_utils.h",
+    ],
+    deps = [
+        ":telemetry",
+        ":telemetry_common",
+        ":telemetry_fd",
+        "//proto:telemetry_cc_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+        "@toolbelt//toolbelt",
+    ],
+)
+
+cc_test(
+    name = "telemetry_common_test",
+    size = "small",
+    srcs = ["telemetry_common_test.cc"],
+    deps = [
+        ":telemetry_common",
+        "//proto:telemetry_cc_proto",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+# The same tests on the length-prefixed byte stream used where AF_UNIX
+# SOCK_SEQPACKET is unavailable, so that path is tested on Linux too.
+cc_test(
+    name = "telemetry_common_stream_test",
+    size = "small",
+    srcs = [
+        "telemetry_common.cc",
+        "telemetry_common.h",
+        "telemetry_common_test.cc",
+    ],
+    local_defines = ["ADASTRA_TELEMETRY_STREAM_SOCKET"],
+    deps = [
+        "//proto:telemetry_cc_proto",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
+        "@com_google_googletest//:gtest_main",
+        "@com_google_protobuf//:protobuf",
+        "@coroutines//:co",
+        "@toolbelt//toolbelt",
+    ],
+)
+
+cc_test(
+    name = "telemetry_fd_test",
+    size = "small",
+    srcs = ["telemetry_fd_test.cc"],
+    deps = [
+        ":telemetry_common",
+        ":telemetry_fd",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "telemetry_test",
+    size = "small",
+    srcs = ["telemetry_test.cc"],
+    deps = [
+        ":telemetry",
+        ":telemetry_test_utils",
+        "//proto:telemetry_cc_proto",
+        "@com_google_googletest//:gtest_main",
+        "@coroutines//:co",
     ],
 )

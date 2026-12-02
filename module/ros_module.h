@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -98,7 +99,9 @@ using ZerosPublisher =
 // type wrapper around the Module's template functions.
 class ROSModule : public virtual Module {
 public:
-  ROSModule() = default;
+  // Not '= default': GCC deletes a defaulted constructor here because the
+  // virtual base Module has no default constructor.
+  ROSModule() {}
 
   template <typename MessageType,
             typename = std::enable_if_t<

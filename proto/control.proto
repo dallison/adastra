@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 syntax = "proto3";
 
@@ -41,6 +42,11 @@ message LaunchResponse {
   string error = 1;      // Empty for success.
   string process_id = 2; // Unique ID for process.
   int32 pid = 3;         // OS provided pid.
+  // True if the launch named a daemon that was already running, typically
+  // one another client started.  process_id and pid are the running one's.
+  // No start event follows for this launch, so a caller that waits for start
+  // events must treat the process as running now.
+  bool already_running = 4;
 }
 
 message StopProcessRequest { string process_id = 1; }
@@ -141,6 +147,13 @@ message ListCgroupsResponse {
   string error = 2;
 }
 
+// Makes StageZero's cgroups match `cgroups`.  Registered cgroups that aren't
+// listed are removed, unless processes or child cgroups are still in them.
+// Every listed cgroup is then created or updated.
+message SyncCgroupsRequest { repeated config.Cgroup cgroups = 1; }
+
+message SyncCgroupsResponse { string error = 1; }
+
 message Request {
   oneof request {
     InitRequest init = 1;
@@ -163,6 +176,7 @@ message Request {
     UploadParametersRequest upload_parameters = 18;
     SendTelemetryCommandRequest send_telemetry_command = 19;
     ListCgroupsRequest list_cgroups = 20;
+    SyncCgroupsRequest sync_cgroups = 21;
   }
 }
 
@@ -186,6 +200,7 @@ message Response {
     UploadParametersResponse upload_parameters = 16;
     SendTelemetryCommandResponse send_telemetry_command = 17;
     ListCgroupsResponse list_cgroups = 18;
+    SyncCgroupsResponse sync_cgroups = 19;
   }
 }
 
@@ -272,16 +287,16 @@ message SpawnRequest {
       14; // Index of parameters write fd (into fds)
   optional int32 parameters_events_fd_index =
       15; // Index of parameters write fd (into fds)
-  optional int32 telemetry_read_fd_index =
-      16; // Index of telemetry read fd (into fds)
-  optional int32 telemetry_write_fd_index =
-      17; // Index of telemetry write fd (into fds)
+  reserved 16, 17;
+  reserved "telemetry_read_fd_index", "telemetry_write_fd_index";
 
   repeated int32 cpus = 18;                        // CPUs to bind to.
   config.KernelSchedulerPolicy kernel_scheduler_policy = 19;
   config.CapabilitySet capabilities = 20;          // Capabilities to set.
 
   string cgroup_root_dir = 21;
+
+  optional int32 telemetry_fd_index = 22; // Index of telemetry socket (into fds)
 }
 
 message SpawnResponse {

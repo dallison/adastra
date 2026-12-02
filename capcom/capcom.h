@@ -5,6 +5,7 @@
 #pragma once
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/node_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "capcom/bitset.h"
 #include "capcom/client_handler.h"
@@ -306,7 +307,7 @@ private:
 
   // Connections to the StageZero on each compute.  This is used as the
   // umbilical for common StageZero data like parameters, cgroups, etc.
-  absl::flat_hash_map<std::string, Umbilical> stagezero_umbilicals_;
+  absl::node_hash_map<std::string, Umbilical> stagezero_umbilicals_;
 
   bool log_process_output_ = true;
 };

@@ -1,20 +1,95 @@
+// Portions of this file are contributed by General Motors.
+
 #include "stagezero/telemetry/telemetry.h"
+#include "stagezero/telemetry/telemetry_fd.h"
+
+#include "absl/strings/str_format.h"
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <iostream>
 
 namespace stagezero {
 
-void Telemetry::Init(
-    co::CoroutineScheduler &scheduler,
-    absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines) {
-  // Look for the STAGEZERO_TELEMETRY_FDS environment variable.
-  const char *env = getenv("STAGEZERO_TELEMETRY_FDS");
-  if (env == nullptr) {
-    // No parameters stream.
-    return;
+namespace {
+
+// Another owner of 'fd', such as the environment or a test, may close it
+// independently, so each Telemetry owns a duplicate.
+absl::StatusOr<toolbelt::FileDescriptor> DuplicateTelemetryFd(int fd) {
+  if (absl::Status status = ValidateTelemetryFd(fd); !status.ok()) {
+    return status;
   }
-  int rfd, wfd;
-  sscanf(env, "%d:%d", &rfd, &wfd);
-  read_fd_.SetFd(rfd);
-  write_fd_.SetFd(wfd);
+  toolbelt::FileDescriptor duplicate(::fcntl(fd, F_DUPFD_CLOEXEC, 0));
+  if (!duplicate.Valid()) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to duplicate telemetry fd %d: %s", fd, strerror(errno)));
+  }
+  return duplicate;
+}
+
+} // namespace
+
+toolbelt::FileDescriptor Telemetry::EnvironmentFd() {
+  if (!HasTelemetryFdEnvironment()) {
+    return {};
+  }
+  absl::StatusOr<int> fd = GetTelemetryFdFromEnvironment();
+  if (!fd.ok()) {
+    std::cerr << "Telemetry is unavailable: " << fd.status().message()
+              << std::endl;
+    return {};
+  }
+  if (absl::Status status = SetTelemetryFdCloseOnExec(*fd); !status.ok()) {
+    std::cerr << "Telemetry is unavailable: " << status.message() << std::endl;
+    return {};
+  }
+  absl::StatusOr<toolbelt::FileDescriptor> duplicate = DuplicateTelemetryFd(*fd);
+  if (!duplicate.ok()) {
+    std::cerr << "Telemetry is unavailable: " << duplicate.status().message()
+              << std::endl;
+    return {};
+  }
+  return std::move(*duplicate);
+}
+
+absl::StatusOr<std::unique_ptr<Telemetry>>
+Telemetry::Create(const toolbelt::FileDescriptor &fd) {
+  absl::StatusOr<toolbelt::FileDescriptor> duplicate =
+      DuplicateTelemetryFd(fd.Fd());
+  if (!duplicate.ok()) {
+    return duplicate.status();
+  }
+  return std::unique_ptr<Telemetry>(
+      new Telemetry(FromFd{}, std::move(*duplicate), nullptr, nullptr));
+}
+
+absl::StatusOr<std::unique_ptr<Telemetry>> Telemetry::Create(
+    const toolbelt::FileDescriptor &fd, co::CoroutineScheduler &scheduler,
+    absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines) {
+  absl::StatusOr<toolbelt::FileDescriptor> duplicate =
+      DuplicateTelemetryFd(fd.Fd());
+  if (!duplicate.ok()) {
+    return duplicate.status();
+  }
+  return std::unique_ptr<Telemetry>(
+      new Telemetry(FromFd{}, std::move(*duplicate), &scheduler, coroutines));
+}
+
+Telemetry::Telemetry(
+    FromFd, toolbelt::FileDescriptor fd, co::CoroutineScheduler *scheduler,
+    absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines) {
+  if (scheduler == nullptr) {
+    Init(std::move(fd), local_scheduler_, &local_coroutines_);
+  } else {
+    Init(std::move(fd), *scheduler, coroutines);
+  }
+}
+
+void Telemetry::Init(
+    toolbelt::FileDescriptor fd, co::CoroutineScheduler &scheduler,
+    absl::flat_hash_set<std::unique_ptr<co::Coroutine>> *coroutines) {
+  fd_ = std::move(fd);
 
   // Set up the shutdown trigger.
   if (absl::Status status = shutdown_fd_.Open(); !status.ok()) {
@@ -33,7 +108,7 @@ void Telemetry::Init(
 }
 
 bool Telemetry::Wait(co::Coroutine *c) {
-  int fd = c->Wait({read_fd_.Fd(), shutdown_fd_.GetPollFd().Fd()}, POLLIN);
+  int fd = c->Wait({fd_.Fd(), shutdown_fd_.GetPollFd().Fd()}, POLLIN);
   if (fd == shutdown_fd_.GetPollFd().Fd()) {
     return false;
   }
@@ -41,37 +116,32 @@ bool Telemetry::Wait(co::Coroutine *c) {
 }
 
 absl::Status Telemetry::HandleCommand(co::Coroutine *c) {
-  // Read length.
-  uint32_t len;
   if (!Wait(c)) {
     running_ = false;
     return absl::OkStatus();
   }
 
-  ssize_t n = ::read(read_fd_.Fd(), &len, sizeof(len));
-  if (n <= 0) {
-    running_ = false;
-    return absl::InternalError("Failed to read from telemetry pipe: " +
-                               std::to_string(n) + " " + strerror(errno));
-  }
-  std::vector<char> buffer(len);
-  char *buf = buffer.data();
-  size_t remaining = len;
-  while (remaining > 0) {
-    if (!Wait(c)) {
+  absl::StatusOr<TelemetryReceiveResult> received =
+      ReceiveTelemetryPacket(fd_.Fd(), receive_buffer_);
+  if (!received.ok()) {
+    // An oversized command has already been discarded, so only that error
+    // leaves the socket usable.
+    if (!absl::IsOutOfRange(received.status())) {
       running_ = false;
-      return absl::OkStatus();
     }
-    ssize_t n = ::read(read_fd_.Fd(), buf, remaining);
-    if (n <= 0) {
-      return absl::InternalError("Failed to read from telemetry pipe");
-    }
-    remaining -= n;
-    buf += n;
+    return received.status();
+  }
+  if (received->state == TelemetryReceiveState::kWouldBlock) {
+    return absl::OkStatus();
+  }
+  if (received->state == TelemetryReceiveState::kClosed) {
+    running_ = false;
+    return absl::InternalError("Telemetry socket closed by StageZero");
   }
 
   adastra::proto::telemetry::Command command;
-  if (!command.ParseFromArray(buffer.data(), buffer.size())) {
+  if (!command.ParseFromArray(received->packet.data(),
+                              int(received->packet.size()))) {
     return absl::InternalError("Failed to parse command message");
   }
 
@@ -136,7 +206,6 @@ void Telemetry::Run() {
           if (!status.ok()) {
             std::cerr << "Failed to handle telemetry command: "
                       << status.message() << std::endl;
-            break;
           }
         }
       }));
@@ -182,31 +251,10 @@ SystemTelemetry::HandleCommand(std::unique_ptr<TelemetryCommand> command,
 absl::Status
 Telemetry::SendStatus(const adastra::proto::telemetry::Status &status,
                       co::Coroutine *c) {
-
-  uint64_t len = status.ByteSizeLong();
-  std::vector<char> buffer(len + sizeof(uint32_t));
-  char *buf = buffer.data() + 4;
-  if (!status.SerializeToArray(buf, uint32_t(len))) {
-    return absl::InternalError("Failed to serialize telemetry status message");
+  if (!fd_.Valid()) {
+    return absl::FailedPreconditionError("Telemetry is not open");
   }
-  // Copy length into buffer.
-  memcpy(buffer.data(), &len, sizeof(uint32_t));
-
-  // Write to pipe in a loop.
-  char *sbuf = buffer.data();
-  size_t remaining = len + sizeof(uint32_t);
-  while (remaining > 0) {
-    if (c != nullptr) {
-      c->Wait(write_fd_.Fd(), POLLOUT);
-    }
-    ssize_t n = ::write(write_fd_.Fd(), sbuf, remaining);
-    if (n <= 0) {
-      return absl::InternalError("Failed to write to telemetry pipe");
-    }
-    remaining -= n;
-    sbuf += n;
-  }
-  return absl::OkStatus();
+  return SendTelemetryMessage(status, fd_.Fd(), c);
 }
 
 } // namespace stagezero

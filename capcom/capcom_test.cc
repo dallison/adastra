@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
@@ -56,13 +57,16 @@ public:
     (void)pipe(stagezero_pipe_);
 
     stagezero_addr_ = toolbelt::InetAddress("localhost", port);
-    stagezero_ = std::make_unique<adastra::stagezero::StageZero>(
-        stagezero_scheduler_, stagezero_addr_, true, "/tmp", "debug", "",
-        stagezero_pipe_[1]);
 
     stagezero_pid_ = fork();
     if (stagezero_pid_ == 0) {
       capcom_thread_.release();
+      // The scheduler must be created in the process that runs it: on macOS
+      // its interrupt fds are kqueues, which a forked child does not inherit.
+      stagezero_scheduler_ = std::make_unique<co::CoroutineScheduler>();
+      stagezero_ = std::make_unique<adastra::stagezero::StageZero>(
+          *stagezero_scheduler_, stagezero_addr_, true, "/tmp", "debug", "",
+          stagezero_pipe_[1]);
       signal(SIGTERM, StageZeroSignalHandler);
       signal(SIGINT, StageZeroSignalHandler);
       // Child process.
@@ -329,9 +333,6 @@ public:
   static const toolbelt::InetAddress &CapcomAddr() { return capcom_addr_; }
 
   static co::CoroutineScheduler &CapcomScheduler() { return capcom_scheduler_; }
-  static co::CoroutineScheduler &StageZeroScheduler() {
-    return stagezero_scheduler_;
-  }
 
   static adastra::capcom::Capcom *Capcom() { return capcom_.get(); }
   static adastra::stagezero::StageZero *StageZero() { return stagezero_.get(); }
@@ -343,7 +344,8 @@ private:
   static std::unique_ptr<std::thread> capcom_thread_;
   static toolbelt::InetAddress capcom_addr_;
 
-  static co::CoroutineScheduler stagezero_scheduler_;
+  // Created in the forked StageZero process.
+  static std::unique_ptr<co::CoroutineScheduler> stagezero_scheduler_;
   static int stagezero_pipe_[2];
   static std::unique_ptr<adastra::stagezero::StageZero> stagezero_;
   static toolbelt::InetAddress stagezero_addr_;
@@ -356,7 +358,7 @@ std::unique_ptr<adastra::capcom::Capcom> CapcomTest::capcom_;
 std::unique_ptr<std::thread> CapcomTest::capcom_thread_;
 toolbelt::InetAddress CapcomTest::capcom_addr_;
 
-co::CoroutineScheduler CapcomTest::stagezero_scheduler_;
+std::unique_ptr<co::CoroutineScheduler> CapcomTest::stagezero_scheduler_;
 int CapcomTest::stagezero_pipe_[2];
 std::unique_ptr<adastra::stagezero::StageZero> CapcomTest::stagezero_;
 toolbelt::InetAddress CapcomTest::stagezero_addr_;
@@ -365,7 +367,9 @@ int CapcomTest::stagezero_pid_;
 void SignalHandler(int sig) {
   printf("Signal %d\n", sig);
   CapcomTest::Capcom()->Stop();
-  CapcomTest::StageZero()->Stop();
+  if (CapcomTest::StageZero() != nullptr) {
+    CapcomTest::StageZero()->Stop();
+  }
   CapcomTest::WaitForStop();
 
   signal(sig, SIG_DFL);
@@ -381,7 +385,9 @@ void SignalQuitHandler(int sig) {
   printf("Signal %d\n", sig);
   CapcomTest::CapcomScheduler().Show();
   CapcomTest::Capcom()->Stop();
-  CapcomTest::StageZero()->Stop();
+  if (CapcomTest::StageZero() != nullptr) {
+    CapcomTest::StageZero()->Stop();
+  }
   CapcomTest::WaitForStop();
 
   signal(sig, SIG_DFL);
@@ -1313,6 +1319,72 @@ TEST_F(CapcomTest, ManualRestartSimpleSubsystem) {
   ASSERT_TRUE(status.ok());
 }
 
+TEST_F(CapcomTest, ProcessStartedAfterSubsystemBrokeIsReportedRunning) {
+  // A process that becomes ready while its subsystem is broken must be
+  // reported as running rather than staying in the starting state.
+  adastra::capcom::client::Client client(ClientMode::kNonBlocking);
+  InitClient(client, "brokensibling");
+
+  absl::Status status = client.AddSubsystem(
+      "brokensibling",
+      {.static_processes =
+           {{.name = "crasher",
+             .executable = "${runfiles_dir}/_main/testdata/loop",
+             .args = {"exit_before_notify", "exit_status", "1"},
+             .notify = true},
+            {.name = "slow_starter",
+             .executable = "${runfiles_dir}/_main/testdata/loop",
+             .args = {"notify_delay_ms", "1000"},
+             // A loaded machine can delay the notification past the default
+             // timeout.
+             .startup_timeout_secs = 30,
+             .notify = true}},
+       // With no restarts allowed the crash breaks the subsystem.
+       .max_restarts = 0});
+  ASSERT_TRUE(status.ok());
+  WaitForState(client, "brokensibling", AdminState::kOffline,
+               OperState::kOffline);
+
+  status = client.StartSubsystem("brokensibling");
+  ASSERT_TRUE(status.ok());
+  WaitForState(client, "brokensibling", AdminState::kOnline,
+               OperState::kBroken);
+
+  bool slow_starter_running = false;
+  for (int retry = 0; retry < 30 && !slow_starter_running; retry++) {
+    absl::StatusOr<std::shared_ptr<Event>> e = client.WaitForEvent();
+    ASSERT_TRUE(e.ok()) << e.status();
+    if ((*e)->type != EventType::kSubsystemStatus) {
+      continue;
+    }
+    const SubsystemStatus &s = std::get<0>((*e)->event);
+    if (s.subsystem != "brokensibling") {
+      continue;
+    }
+    for (const auto &proc : s.processes) {
+      if (proc.name == "slow_starter" && proc.running) {
+        EXPECT_EQ(OperState::kBroken, s.oper_state);
+        slow_starter_running = true;
+      }
+    }
+  }
+  ASSERT_TRUE(slow_starter_running);
+
+  // Stopping the broken subsystem must also stop the process that outlived
+  // the break.
+  status = client.StopSubsystem("brokensibling");
+  ASSERT_TRUE(status.ok());
+  Event offline = WaitForState(client, "brokensibling", AdminState::kOffline,
+                               OperState::kOffline);
+  ASSERT_EQ(EventType::kSubsystemStatus, offline.type);
+  for (const auto &proc : std::get<0>(offline.event).processes) {
+    EXPECT_FALSE(proc.running) << proc.name;
+  }
+
+  status = client.RemoveSubsystem("brokensibling", false);
+  ASSERT_TRUE(status.ok());
+}
+
 TEST_F(CapcomTest, ManualRestartSimpleSubsystemAfterCrash) {
   adastra::capcom::client::Client client(ClientMode::kNonBlocking);
   InitClient(client, "foobar1");
@@ -1955,7 +2027,7 @@ TEST_F(CapcomTest, TalkAndListen) {
       "subspace",
       {.static_processes = {{
            .name = "subspace_server",
-           .executable = "${runfiles_dir}/+_repo_rules+subspace/server/subspace_server",
+           .executable = "${runfiles_dir}/subspace+/server/subspace_server",
            .args = {"--notify_fd=${notify_fd}"},
            .notify = true,
        }},
@@ -2685,7 +2757,11 @@ TEST_F(CapcomTest, AllParameterTypes) {
   // Get all the parameters.
   auto params = client.GetParameters();
   ASSERT_TRUE(params.ok());
-  ASSERT_EQ(12, params->size());
+  // The params process adds its own parameters under /foo concurrently.
+  ASSERT_EQ(12, std::count_if(params->begin(), params->end(),
+                              [](const adastra::parameters::Parameter &p) {
+                                return p.name.rfind("/parameter/", 0) == 0;
+                              }));
 
   // Print the parameters.
   for (auto &p : *params) {

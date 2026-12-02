@@ -1,16 +1,19 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
 #include <chrono>
+#include <deque>
 #include <list>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/node_hash_map.h"
 #include "capcom/bitset.h"
 #include "capcom/umbilical.h"
 #include "common/alarm.h"
@@ -89,9 +92,19 @@ public:
 
   const std::string &Name() const { return name_; }
 
+  // StageZero accepted the launch but the start event may not have arrived.
+  void SetLaunched() { launched_ = true; }
   void SetRunning() { running_ = true; }
-  void SetStopped() { running_ = false; }
+  void SetStopped() {
+    running_ = false;
+    launched_ = false;
+  }
+  // True once the start event has been received.
   bool IsRunning() const { return running_; }
+  // True from an accepted launch until the process is seen to stop.  A
+  // process that is alive but not yet running still exists in StageZero, so
+  // it must be stopped, not relaunched.
+  bool IsAlive() const { return launched_ || running_; }
 
   const std::string &GetProcessId() const { return process_id_; }
   const std::string &GetCompute() const { return compute_; }
@@ -125,6 +138,9 @@ public:
 
   bool IsCritical() const { return critical_; }
   bool IsOneShot() const { return oneshot_; }
+  // Capcom doesn't stop a daemon when its subsystem goes offline.  See
+  // ProcessOptions.daemon in config.proto.
+  bool IsDaemon() const { return daemon_; }
 
   int AlarmCount() const { return alarm_count_; }
 
@@ -182,6 +198,7 @@ protected:
   bool telemetry_;
   int max_restarts_;
 
+  bool launched_ = false;
   bool running_ = false;
   bool maybe_connected_ = false; // Not necessaryily connected, but contributing
                                  // to dynamicRefs in umbilical.
@@ -196,6 +213,7 @@ protected:
   std::string group_;
   bool critical_ = false;
   bool oneshot_ = false;
+  bool daemon_ = false;
   std::string cgroup_ = "";
   int num_restarts_ = 0;
   int exited_ = 0;
@@ -229,9 +247,15 @@ public:
       std::string executable, const stagezero::config::ProcessOptions &options,
       const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
           &streams)
-      : StaticProcess(capcom, name, compute, executable, options, streams) {}
+      : StaticProcess(capcom, name, compute, executable, options, streams),
+        virtual_process_user_(options.virtual_process_user()),
+        virtual_process_group_(options.virtual_process_group()) {}
   absl::Status Launch(Subsystem *subsystem, co::Coroutine *c) override;
   bool IsZygote() const override { return true; }
+
+private:
+  std::string virtual_process_user_;
+  std::string virtual_process_group_;
 };
 
 class VirtualProcess : public Process {
@@ -396,7 +420,6 @@ private:
                             co::Coroutine *)>
       state_funcs_[];
 
-  absl::Status BuildMessagePipe();
   absl::StatusOr<std::shared_ptr<Message>> ReadMessage();
 
   // TODO: remove parent function.
@@ -410,7 +433,7 @@ private:
     process_id_map_[id] = p;
   }
 
-  void DeleteProcessId(const std::string &id) { process_map_.erase(id); }
+  void DeleteProcessId(const std::string &id) { process_id_map_.erase(id); }
 
   std::shared_ptr<Process> FindProcess(const std::string &id) {
     auto it = process_id_map_.find(id);
@@ -436,10 +459,19 @@ private:
     return true;
   }
 
+  bool AnyProcessAlive() const {
+    for (auto &p : processes_) {
+      if (p->IsAlive()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool AllProcessesStopped(
       const std::vector<std::shared_ptr<Process>> &procs) const {
     for (auto &p : procs) {
-      if (p->IsRunning()) {
+      if (p->IsAlive()) {
         return false;
       }
     }
@@ -490,6 +522,9 @@ private:
 
   absl::Status LaunchProcesses(co::Coroutine *c);
   void StopProcesses(co::Coroutine *c);
+  // Forgets running daemons so that they count as stopped without being
+  // stopped.  Launching them again picks up the running process.
+  void ReleaseDaemons();
   void ResetProcessRestarts();
 
   StateTransition RestartIfPossibleAfterProcessCrash(std::string process_id,
@@ -538,10 +573,13 @@ private:
 
   toolbelt::TriggerFd interrupt_;
 
-  // The command pipe is a pipe connected to this subsystem.
-  // Commands are send to the write end and we
-  // receive them through the read end.
-  toolbelt::SharedPtrPipe<Message> message_pipe_;
+  // Messages sent to this subsystem.  message_ready_ is triggered while the
+  // queue is non-empty so the state coroutine can poll for it.  The queue is
+  // unbounded on purpose: parents send admin commands to children while
+  // children report oper states to parents, so any bounded channel that
+  // makes the sender wait can leave both subsystems waiting forever.
+  std::deque<std::shared_ptr<Message>> message_queue_;
+  toolbelt::TriggerFd message_ready_;
 
   std::vector<std::shared_ptr<Process>> processes_;
   absl::flat_hash_map<std::string, std::shared_ptr<Process>> process_map_;
@@ -572,7 +610,7 @@ private:
   // needs.  It will connect these to stagezero when it needs to start
   // a process on that compute.  Subsystems can't share umbilicals as
   // they each read events in their state machines.
-  absl::flat_hash_map<std::string, Umbilical> umbilicals_;
+  absl::node_hash_map<std::string, Umbilical> umbilicals_;
 
   bool interactive_ = false;
   toolbelt::FileDescriptor interactive_output_;

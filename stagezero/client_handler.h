@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -18,7 +19,7 @@
 #include "absl/container/flat_hash_map.h"
 #include <list>
 
-#include "coroutine.h"
+#include "co/coroutine.h"
 
 namespace adastra::stagezero {
 
@@ -93,6 +94,9 @@ private:
                              control::LaunchResponse *response,
                              co::Coroutine *c);
 
+  void ReportAlreadyRunning(const Process &existing,
+                            control::LaunchResponse *response);
+
   void HandleStopProcess(const control::StopProcessRequest &req,
                          control::StopProcessResponse *response,
                          co::Coroutine *c);
@@ -134,6 +138,9 @@ private:
   void ListCgroups(const control::ListCgroupsRequest &req,
                    control::ListCgroupsResponse *response,
                    co::Coroutine *c);
+  void HandleSyncCgroups(const control::SyncCgroupsRequest &req,
+                         control::SyncCgroupsResponse *response,
+                         co::Coroutine *c);
   void HandleSetParameter(const control::SetParameterRequest &req,
                           control::SetParameterResponse *response,
                           co::Coroutine *c);

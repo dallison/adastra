@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -17,7 +18,7 @@
 #include "absl/container/flat_hash_map.h"
 #include <list>
 
-#include "coroutine.h"
+#include "co/coroutine.h"
 
 namespace adastra::flight {
 

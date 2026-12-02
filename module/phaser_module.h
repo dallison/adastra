@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -55,7 +56,9 @@ using PhaserPublisher =
 
 class PhaserModule : public virtual Module {
 public:
-  PhaserModule() = default;
+  // Not '= default': GCC deletes a defaulted constructor here because the
+  // virtual base Module has no default constructor.
+  PhaserModule() {}
 
   template <typename MessageType>
   absl::StatusOr<std::shared_ptr<PhaserSubscriber<MessageType>>>

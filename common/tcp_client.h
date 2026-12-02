@@ -1,12 +1,13 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "toolbelt/sockets.h"
 #include <memory>
 
@@ -160,7 +161,7 @@ absl::Status TCPClient<Request, Response, Event>::SendRequestReceiveResponse(
 
   if (!respbuffer.ok()) {
     command_socket_.Close();
-    return n.status();
+    return respbuffer.status();
   }
   if (!response.ParseFromArray(respbuffer->data(), respbuffer->size())) {
     command_socket_.Close();

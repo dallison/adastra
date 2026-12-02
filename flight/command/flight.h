@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -56,7 +57,7 @@ public:
 
 class AlarmsCommand : public Command {
 public:
-  AlarmsCommand() : Command("status") {}
+  AlarmsCommand() : Command("alarms") {}
   absl::Status Execute(flight::client::Client *client, int argc,
                        char **argv) const override;
 };

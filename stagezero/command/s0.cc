@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #include "stagezero/command/s0.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
@@ -15,7 +17,11 @@
 
 ABSL_FLAG(std::string, hostname, "localhost",
           "StageZero hostname (or IP address)");
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 512, "StageZero listening port");
+#else
 ABSL_FLAG(int, port, 6522, "StageZero listening port");
+#endif
 
 namespace adastra::stagezero {
 
@@ -109,13 +115,13 @@ absl::Status LaunchStaticCommand::Execute(Client *client, int argc,
         "usage: s0 launch-static <name> <executable> [args]");
   }
 
-  absl::StatusOr<std::pair<std::string, int>> status =
+  absl::StatusOr<adastra::stagezero::Client::LaunchedProcess> status =
       client->LaunchStaticProcess(name, executable, opts);
   if (!status.ok()) {
     return status.status();
   }
-  std::cout << "process is " << status->first << " with PID " << status->second
-            << std::endl;
+  std::cout << "process is " << status->process_id << " with PID "
+            << status->pid << std::endl;
   std::shared_ptr<adastra::stagezero::control::Event> event =
       StageZeroCommand::WaitForEvent(client);
 

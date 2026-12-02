@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "flight/flight_director.h"
 #include "toolbelt/hexdump.h"
@@ -307,6 +308,7 @@ static void ParseProcessOptions(Process *process,
   process->user = options.user();
   process->group = options.group();
   process->cgroup = options.cgroup();
+  process->daemon = options.daemon();
 }
 
 static void ParseModuleOptions(Process *process,
@@ -335,6 +337,7 @@ static void ParseModuleOptions(Process *process,
   process->user = options.user();
   process->group = options.group();
   process->cgroup = options.cgroup();
+  process->daemon = options.daemon();
 }
 
 static bool CheckProcessUniqueness(const Subsystem &subsystem,
@@ -533,6 +536,8 @@ absl::Status FlightDirector::LoadSubsystemGraph(
 
       auto &options = z.options();
       ParseProcessOptions(zygote.get(), options);
+      zygote->virtual_process_user = options.virtual_process_user();
+      zygote->virtual_process_group = options.virtual_process_group();
       ParseStream(zygote->name, z.stdin(), STDIN_FILENO, &zygote->streams);
       ParseStream(zygote->name, z.stdout(), STDOUT_FILENO, &zygote->streams);
       ParseStream(zygote->name, z.stderr(), STDERR_FILENO, &zygote->streams);
@@ -723,6 +728,7 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .interactive = src->interactive,
           .oneshot = src->oneshot,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
       });
       break;
     }
@@ -742,6 +748,9 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .user = src->user,
           .group = src->group,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
+          .virtual_process_user = src->virtual_process_user,
+          .virtual_process_group = src->virtual_process_group,
       });
       break;
     }
@@ -762,6 +771,7 @@ absl::Status FlightDirector::RegisterSubsystem(Subsystem *subsystem,
           .user = src->user,
           .group = src->group,
           .cgroup = src->cgroup,
+          .daemon = src->daemon,
       });
       break;
     }

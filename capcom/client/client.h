@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 #pragma once
 
 #include "absl/status/status.h"
@@ -16,7 +17,7 @@
 #include "common/subsystem_status.h"
 #include "common/tcp_client.h"
 #include "common/vars.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 #include "proto/capcom.pb.h"
 #include "proto/config.pb.h"
 #include "stagezero/telemetry/telemetry.h"
@@ -63,6 +64,7 @@ struct StaticProcess {
   bool interactive = false;
   bool oneshot = false;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;
@@ -84,10 +86,15 @@ struct Zygote {
   std::string user;
   std::string group;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;
   CapabilitySet capabilities;
+  // User and group for virtual processes spawned by this zygote that don't
+  // set their own.  Empty means they run as the zygote's user and group.
+  std::string virtual_process_user;
+  std::string virtual_process_group;
 };
 
 struct VirtualProcess {
@@ -110,6 +117,7 @@ struct VirtualProcess {
   std::string user;
   std::string group;
   std::string cgroup = "";
+  bool daemon = false; // See ProcessOptions.daemon in config.proto.
   int32_t max_restarts = kDefaultMaxRestarts;
   KernelSchedulerPolicy kernel_scheduler_policy;
   std::vector<int> cpus;

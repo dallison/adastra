@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -14,7 +15,7 @@
 #include <memory>
 #include <stdarg.h>
 
-#include "coroutine.h"
+#include "co/coroutine.h"
 
 namespace adastra::common {
 

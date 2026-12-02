@@ -1,11 +1,12 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
 #include "capcom/capcom.h"
-#include "coroutine.h"
+#include "co/coroutine.h"
 
 #include <iostream>
 #include <signal.h>
@@ -27,9 +28,15 @@ static void Signal(int sig) {
   raise(sig);
 }
 
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 513, "TCP listening port");
+ABSL_FLAG(int, notify_fd, -1, "Notification file descriptor");
+ABSL_FLAG(int, local_stagezero_port, 512, "Local StageZero listening port");
+#else
 ABSL_FLAG(int, port, 6523, "TCP listening port");
 ABSL_FLAG(int, notify_fd, -1, "Notification file descriptor");
 ABSL_FLAG(int, local_stagezero_port, 6522, "Local StageZero listening port");
+#endif
 ABSL_FLAG(std::string, log_file, "", "Capcom log file");
 ABSL_FLAG(std::string, listen_address, "",
           "IP Address or hostname to listen on");

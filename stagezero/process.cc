@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "stagezero/process.h"
 #include "stagezero/stagezero.h"
@@ -9,16 +10,23 @@
 #include "common/stream.h"
 #include "stagezero/cgroup.h"
 #include "stagezero/client_handler.h"
+#include "stagezero/telemetry/telemetry_common.h"
+#include "stagezero/telemetry/telemetry_fd.h"
 #include "toolbelt/hexdump.h"
 #include "toolbelt/pipe.h"
 
 #include <ctype.h>
 #include <syslog.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <dirent.h>
 #include <iostream>
+#include <fcntl.h>
 #include <limits.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <vector>
@@ -51,6 +59,80 @@ static int pidfd_open(pid_t pid, unsigned int flags) {
 #endif
 
 namespace adastra::stagezero {
+
+// Unblocks all signals and resets every disposition to its default.  Used in
+// a forked child before exec.
+static absl::Status ResetSignals() {
+  sigset_t empty_mask;
+  sigemptyset(&empty_mask);
+  if (sigprocmask(SIG_SETMASK, &empty_mask, nullptr) == -1) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to set signal mask: %s", strerror(errno)));
+  }
+
+  struct sigaction default_action = {};
+  default_action.sa_handler = SIG_DFL;
+  sigemptyset(&default_action.sa_mask);
+  for (int sig = 1; sig < NSIG; sig++) {
+    if (sig == SIGKILL || sig == SIGSTOP) {
+      continue;
+    }
+    // EINVAL is returned for signal numbers that can't be changed.
+    if (sigaction(sig, &default_action, nullptr) == -1 && errno != EINVAL) {
+      return absl::InternalError(
+          absl::StrFormat("Failed to reset disposition for signal %d: %s", sig,
+                          strerror(errno)));
+    }
+  }
+  return absl::OkStatus();
+}
+
+// Marks every open fd above stderr close-on-exec, except those in `keep`
+// which have the flag cleared.  Used in a forked child before exec so that
+// the process inherits only the fds it was given, whoever opened the rest.
+static absl::Status SetCloseOnExecExcept(const std::vector<int> &keep) {
+#if defined(__linux__)
+  const char *fd_dir = "/proc/self/fd";
+#else
+  const char *fd_dir = "/dev/fd";
+#endif
+  std::vector<int> fds;
+  if (DIR *dir = opendir(fd_dir); dir != nullptr) {
+    while (struct dirent *entry = readdir(dir)) {
+      if (entry->d_name[0] == '.') {
+        continue;
+      }
+      int fd = atoi(entry->d_name);
+      if (fd > STDERR_FILENO && fd != dirfd(dir)) {
+        fds.push_back(fd);
+      }
+    }
+    closedir(dir);
+  } else {
+    // No fd directory (e.g. /proc not mounted): try every possible fd.
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 65536) {
+      max_fd = 65536;
+    }
+    for (int fd = STDERR_FILENO + 1; fd < max_fd; fd++) {
+      fds.push_back(fd);
+    }
+  }
+
+  for (int fd : fds) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags == -1) {
+      continue;
+    }
+    bool inherit = std::find(keep.begin(), keep.end(), fd) != keep.end();
+    int new_flags = inherit ? flags & ~FD_CLOEXEC : flags | FD_CLOEXEC;
+    if (new_flags != flags && fcntl(fd, F_SETFD, new_flags) == -1) {
+      return absl::InternalError(absl::StrFormat(
+          "Failed to set close-on-exec on fd %d: %s", fd, strerror(errno)));
+    }
+  }
+  return absl::OkStatus();
+}
 
 Process::Process(co::CoroutineScheduler &scheduler, StageZero &stagezero,
                  std::shared_ptr<ClientHandler> client, std::string name)
@@ -89,7 +171,10 @@ int Process::WaitLoop(co::Coroutine *c,
   // We can't really get here unless the process has exited.
   running_ = false;
   siginfo_t siginfo;
-  int e = waitid(idtype_t(P_PIDFD), pid_fd_.Fd(), &siginfo, WEXITED | WNOHANG);
+  // Processes in namespaces are created by clone3 with no exit signal, so
+  // __WALL is needed to reap them.
+  int e = waitid(idtype_t(P_PIDFD), pid_fd_.Fd(), &siginfo,
+                 WEXITED | WNOHANG | __WALL);
   if (e != 0) {
     return 127;
   }
@@ -144,11 +229,9 @@ Process::FindParametersStream(bool read) const {
   return nullptr;
 }
 
-const std::shared_ptr<StreamInfo>
-Process::FindTelemetryStream(bool read) const {
+const std::shared_ptr<StreamInfo> Process::FindTelemetryStream() const {
   for (auto &stream : streams_) {
-    if (stream->disposition == (read ? proto::StreamControl::TELEMETRY_READ
-                                     : proto::StreamControl::TELEMETRY_WRITE)) {
+    if (stream->disposition == proto::StreamControl::TELEMETRY) {
       return stream;
     }
   }
@@ -181,6 +264,7 @@ StaticProcess::StaticProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   if (req.opts().has_ns()) {
     Namespace n;
     n.FromProto(req.opts().ns());
@@ -253,7 +337,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
         // Send start event to client.
         if (send_start_event) {
           absl::Status eventStatus;
-          if (proc->IsDetached()) {
+          if (proc->SendsEventsToAllClients()) {
             eventStatus =
                 proc->GetStageZero().SendProcessStartEvent(proc->GetId());
           } else {
@@ -291,7 +375,7 @@ StaticProcess::StartInternal(const std::vector<std::string> extra_env_vars,
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
         absl::Status eventStatus;
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {
@@ -395,6 +479,29 @@ absl::Status WriteToProcess(int fd, const char *buf, size_t len,
   return absl::OkStatus();
 }
 
+// Channel streams are not redirected to a fixed fd.  The process is told
+// the fd through an environment variable instead.
+static bool IsChannelStream(proto::StreamControl::Disposition disposition) {
+  switch (disposition) {
+  case proto::StreamControl::NOTIFY:
+  case proto::StreamControl::PARAMETERS_READ:
+  case proto::StreamControl::PARAMETERS_WRITE:
+  case proto::StreamControl::PARAMETERS_EVENTS:
+  case proto::StreamControl::TELEMETRY:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// StageZero keeps the other end of the pipe for these streams, so the
+// process must close its copy.
+static bool StageZeroHoldsPipeEnd(
+    proto::StreamControl::Disposition disposition) {
+  return disposition == proto::StreamControl::CLIENT ||
+         IsChannelStream(disposition);
+}
+
 static void DefaultStreamDirections(std::shared_ptr<StreamInfo> stream) {
   if (stream->disposition == proto::StreamControl::CLOSE ||
       stream->disposition == proto::StreamControl::STAGEZERO) {
@@ -473,29 +580,23 @@ absl::Status Process::BuildStreams(
     streams_.push_back(estream);
   }
 
-  // Open telemetry streams.  These are from the point of view of the process.
+  // The telemetry socket carries commands to the process and statuses from
+  // it.  StageZero's end is held as the stream's read end and the process's
+  // end as its write end, so the process keeps the write end as it does for
+  // other output streams.
   if (telemetry) {
-    auto rstream = std::make_shared<StreamInfo>();
-    rstream->disposition = proto::StreamControl::TELEMETRY_READ;
-    rstream->direction = proto::StreamControl::INPUT;
-    absl::StatusOr<toolbelt::Pipe> rpipe = MakeFileDescriptors(false, nullptr);
-    if (!rpipe.ok()) {
-      return rpipe.status();
+    absl::StatusOr<::stagezero::TelemetrySocketPair> sockets =
+        ::stagezero::CreateTelemetrySocketPair();
+    if (!sockets.ok()) {
+      return sockets.status();
     }
-    rstream->fd = rpipe->ReadFd().Fd();
-    rstream->pipe = std::move(*rpipe);
-    streams_.push_back(rstream);
-
-    auto wstream = std::make_shared<StreamInfo>();
-    wstream->disposition = proto::StreamControl::TELEMETRY_WRITE;
-    wstream->direction = proto::StreamControl::OUTPUT;
-    absl::StatusOr<toolbelt::Pipe> wpipe = MakeFileDescriptors(false, nullptr);
-    if (!wpipe.ok()) {
-      return wpipe.status();
-    }
-    wstream->fd = wpipe->WriteFd().Fd();
-    wstream->pipe = std::move(*wpipe);
-    streams_.push_back(wstream);
+    auto stream = std::make_shared<StreamInfo>();
+    stream->disposition = proto::StreamControl::TELEMETRY;
+    stream->direction = proto::StreamControl::OUTPUT;
+    stream->fd = sockets->process_end.Fd();
+    stream->pipe.ReadFd() = std::move(sockets->stagezero_end);
+    stream->pipe.WriteFd() = std::move(sockets->process_end);
+    streams_.push_back(stream);
   }
 
   if (interactive_) {
@@ -766,50 +867,43 @@ void Process::RunParameterServer() {
 }
 
 void Process::RunTelemetryServer() {
-  std::shared_ptr<StreamInfo> tele_write_stream = FindTelemetryStream(false);
-  assert(tele_write_stream != nullptr);
+  std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+  assert(tele_stream != nullptr);
 
   client_->AddCoroutine(std::make_unique<co::Coroutine>(
-      scheduler_, [proc = shared_from_this(), tele_write_stream,
+      scheduler_, [proc = shared_from_this(), tele_stream,
                    client = client_](co::Coroutine *c) {
-        toolbelt::FileDescriptor &rfd = tele_write_stream->pipe.ReadFd();
-        while (rfd.Valid()) {
-          adastra::proto::telemetry::Status status;
-          {
-            uint32_t len;
-            int wait_fd = c->Wait(rfd.Fd(), POLLIN);
-            if (wait_fd != rfd.Fd()) {
-              return;
-            }
-            ssize_t n = ::read(rfd.Fd(), &len, sizeof(len));
-            if (n <= 0) {
-              return;
-            }
-            std::vector<char> buffer(len);
-            char *buf = buffer.data();
-            size_t remaining = len;
-            while (remaining > 0) {
-              int wait_fd = c->Wait(rfd.Fd(), POLLIN);
-              if (wait_fd != rfd.Fd()) {
-                return;
-              }
-              ssize_t n = ::read(rfd.Fd(), buf, remaining);
-              if (n <= 0) {
-                return;
-              }
-              remaining -= n;
-              buf += n;
-            }
-
-            if (!status.ParseFromArray(buffer.data(), buffer.size())) {
-              client->Log(proc->Name(), toolbelt::LogLevel::kError,
-                          "Failed to parse telemetry status message");
-              break;
-            }
-
-            proc->GetStageZero().HandleTelemetryServerStatus(proc, status,
-                                                             client, c);
+        toolbelt::FileDescriptor &fd = tele_stream->pipe.ReadFd();
+        ::stagezero::TelemetryReceiveBuffer buffer;
+        while (fd.Valid()) {
+          int wait_fd = c->Wait(fd.Fd(), POLLIN);
+          if (wait_fd != fd.Fd()) {
+            return;
           }
+          absl::StatusOr<::stagezero::TelemetryReceiveResult> received =
+              ::stagezero::ReceiveTelemetryPacket(fd.Fd(), buffer);
+          if (!received.ok()) {
+            client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                        "Stopped reading telemetry: %s",
+                        received.status().ToString().c_str());
+            return;
+          }
+          if (received->state ==
+              ::stagezero::TelemetryReceiveState::kWouldBlock) {
+            continue;
+          }
+          if (received->state == ::stagezero::TelemetryReceiveState::kClosed) {
+            return;
+          }
+          adastra::proto::telemetry::Status status;
+          if (!status.ParseFromArray(received->packet.data(),
+                                     int(received->packet.size()))) {
+            client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                        "Failed to parse telemetry status message");
+            return;
+          }
+          proc->GetStageZero().HandleTelemetryServerStatus(proc, status, client,
+                                                           c);
         }
       }));
 }
@@ -991,7 +1085,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         if (e == -1) {
           std::cerr << "Failed to redirect interactive file descriptor: " << i
                     << " " << strerror(errno) << std::endl;
-          exit(1);
+          _exit(1);
         }
       }
       interactive_proc_end_.Reset();
@@ -1004,12 +1098,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         // the process what it is via an environment variable.
         // For other streams, we redirect to the given file descriptor
         // number and close the duplicated file descriptor.
-        if (stream->disposition != proto::StreamControl::NOTIFY &&
-            stream->disposition != proto::StreamControl::PARAMETERS_READ &&
-            stream->disposition != proto::StreamControl::PARAMETERS_WRITE &&
-            stream->disposition != proto::StreamControl::PARAMETERS_EVENTS &&
-            stream->disposition != proto::StreamControl::TELEMETRY_READ &&
-            stream->disposition != proto::StreamControl::TELEMETRY_WRITE) {
+        if (!IsChannelStream(stream->disposition)) {
           if (stream->disposition == proto::StreamControl::FILENAME) {
             // For files, we have deferred the open until we know the pid
             // of the process.  This is because it's likely that the
@@ -1024,7 +1113,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
             if (file_fd == -1) {
               std::cerr << "Failed to open file " << filename << ": "
                         << strerror(errno) << std::endl;
-              exit(1);
+              _exit(1);
             }
             // Set the process end of the stream (the fd that will be
             // redirected) to the file's open fd.
@@ -1044,7 +1133,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
           if (e == -1) {
             std::cerr << "Failed to redirect file descriptor: "
                       << strerror(errno) << std::endl;
-            exit(1);
+            _exit(1);
           }
 
           if (!stream->term_name.empty()) {
@@ -1056,13 +1145,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
           fd.Reset();
         }
 
-        if (stream->disposition == proto::StreamControl::CLIENT ||
-            stream->disposition == proto::StreamControl::NOTIFY ||
-            stream->disposition == proto::StreamControl::PARAMETERS_READ ||
-            stream->disposition == proto::StreamControl::PARAMETERS_WRITE ||
-            stream->disposition == proto::StreamControl::PARAMETERS_EVENTS ||
-            stream->disposition == proto::StreamControl::TELEMETRY_READ ||
-            stream->disposition == proto::StreamControl::TELEMETRY_WRITE) {
+        if (StageZeroHoldsPipeEnd(stream->disposition)) {
           // Close the duplicated other end of the pipes.
           toolbelt::FileDescriptor &fd =
               stream->direction == proto::StreamControl::OUTPUT
@@ -1127,15 +1210,12 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
                         parameters_event_read_fd_.Fd()));
 
     if (UseTelemetry()) {
-      // Tell the process what the telemetry stream is.
-      std::shared_ptr<StreamInfo> tele_read_stream = FindTelemetryStream(true);
-      std::shared_ptr<StreamInfo> tele_write_stream =
-          FindTelemetryStream(false);
-      assert(tele_read_stream != nullptr);
-      assert(tele_write_stream != nullptr);
-      env_strings.push_back(absl::StrFormat(
-          "STAGEZERO_TELEMETRY_FDS=%d:%d", tele_read_stream->pipe.ReadFd().Fd(),
-          tele_write_stream->pipe.WriteFd().Fd()));
+      // Tell the process what the telemetry socket is.
+      std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+      assert(tele_stream != nullptr);
+      env_strings.push_back(absl::StrFormat("%s=%d",
+                                            ::stagezero::kTelemetryFdEnvVar,
+                                            tele_stream->pipe.WriteFd().Fd()));
     }
 
     absl::flat_hash_map<std::string, Symbol *> env_vars =
@@ -1160,7 +1240,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
       if (perr == -1) {
         std::cerr << "Failed to set process group: " << strerror(errno)
                   << std::endl;
-        exit(1);
+        _exit(1);
       }
     }
 
@@ -1168,7 +1248,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
     if (absl::Status status = AddToCgroup(getpid()); !status.ok()) {
       std::cerr << "Failed to add process to cgroup " << cgroup_ << status
                 << std::endl;
-      exit(1);
+      _exit(1);
     }
 
     if (geteuid() == 0) {
@@ -1203,7 +1283,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         if (e == -1) {
           std::cerr << "Failed to set scheduler policy: " << strerror(errno)
                     << std::endl;
-          exit(1);
+          _exit(1);
         }
       }
 
@@ -1229,7 +1309,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
               }
             }
           }
-          exit(1);
+          _exit(1);
         }
       }
 
@@ -1246,7 +1326,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         if (e == -1) {
           std::cerr << "Failed to set secure bits: " << strerror(errno)
                     << std::endl;
-          exit(1);
+          _exit(1);
         }
 
         current_caps.Modify(CAP_SETGID);
@@ -1267,8 +1347,9 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
               int num = 0;
               bool ok = absl::SimpleAtoi(cap.substr(1), &num);
               if (!ok) {
-                return absl::InternalError(
-                    absl::StrFormat("Malformed capability number %s", cap));
+                std::cerr << "Malformed capability number " << cap
+                          << std::endl;
+                _exit(1);
               }
               cap_number = num;
             } else {
@@ -1293,7 +1374,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         if (absl::Status status = current_caps.Set(); !status.ok()) {
           std::cerr << "Failed to set capabilities: " << status.ToString()
                     << std::endl;
-          exit(1);
+          _exit(1);
         }
       }
 
@@ -1302,7 +1383,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         e = setgroups(groups.size(), groups.data());
         if (e == -1) {
           std::cerr << "Failed to setgroups: " << strerror(errno) << std::endl;
-          exit(1);
+          _exit(1);
         }
       }
 #endif
@@ -1311,12 +1392,12 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
       e = setuid(uid);
       if (e == -1) {
         std::cerr << "Failed to setuid: " << strerror(errno) << std::endl;
-        exit(1);
+        _exit(1);
       }
       e = setgid(gid);
       if (e == -1) {
         std::cerr << "Failed to setgid: " << strerror(errno) << std::endl;
-        exit(1);
+        _exit(1);
       }
 #if defined(__linux__)
       if (drop_gid_cap || drop_uid_cap) {
@@ -1331,10 +1412,40 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
         if (absl::Status status = current_caps.Set(); !status.ok()) {
           std::cerr << "Failed to drop id caps: " << status.ToString()
                     << std::endl;
-          exit(1);
+          _exit(1);
         }
       }
 #endif
+    }
+
+    // Don't let the process inherit StageZero's signal mask or ignored
+    // signals (StageZero ignores SIGPIPE).
+    if (absl::Status status = ResetSignals(); !status.ok()) {
+      std::cerr << "Failed to reset signals: " << status << std::endl;
+      _exit(1);
+    }
+
+    // The process keeps its redirected streams, the StageZero fds it shares
+    // and the process ends of the channel streams it was told about in the
+    // environment.  Everything else is closed by execve.
+    std::vector<int> inherited_fds;
+    for (auto &stream : streams_) {
+      if (stream->disposition == proto::StreamControl::CLOSE) {
+        continue;
+      }
+      if (IsChannelStream(stream->disposition)) {
+        inherited_fds.push_back(stream->direction ==
+                                        proto::StreamControl::OUTPUT
+                                    ? stream->pipe.WriteFd().Fd()
+                                    : stream->pipe.ReadFd().Fd());
+      } else {
+        inherited_fds.push_back(stream->fd);
+      }
+    }
+    if (absl::Status status = SetCloseOnExecExcept(inherited_fds);
+        !status.ok()) {
+      std::cerr << status << std::endl;
+      _exit(1);
     }
 
     int64_t val = 1;
@@ -1342,7 +1453,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
     if (n != sizeof(val)) {
       std::cerr << "Failed to write to startup pipe: " << strerror(errno)
                 << std::endl;
-      exit(1);
+      _exit(1);
     }
     startup_pipe->WriteFd().Close();
     execve(exe.c_str(),
@@ -1350,7 +1461,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
            reinterpret_cast<char *const *>(const_cast<char **>(env.data())));
     std::cerr << "Failed to exec " << argv[0] << ": " << strerror(errno)
               << std::endl;
-    exit(1);
+    _exit(1);
   }
   startup_pipe->WriteFd().Close();
 #if defined(__linux__) && HAVE_PIDFD
@@ -1401,7 +1512,24 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
 
 int StaticProcess::Wait() {
   int status = 0;
-  pid_t pid = waitpid(pid_, &status, WNOHANG);
+  int wait_arg = WNOHANG;
+#if defined(__linux__)
+  // __WALL: see WaitLoop.
+  wait_arg |= __WALL;
+#endif
+  pid_t pid = waitpid(pid_, &status, wait_arg);
+  if (pid == -1) {
+    if (errno == EINTR) {
+      return 0;
+    }
+    // The process can never be reaped, so treat it as gone rather than
+    // having WaitLoop poll it forever.
+    client_->Log(Name(), toolbelt::LogLevel::kError,
+                 "Failed to reap process %s (pid %d): %s", Name().c_str(), pid_,
+                 strerror(errno));
+    running_ = false;
+    return 127;
+  }
   if (pid == 0) {
     // Process is running.
     return 0;
@@ -1421,38 +1549,14 @@ Process::SendTelemetryCommand(const adastra::proto::telemetry::Command &command,
                  "Telemetry is not enabled for process %s", Name().c_str());
     return absl::OkStatus();
   }
-  // We write to the telemetry read stream since that process is reading from
-  // it.
-  std::shared_ptr<StreamInfo> tele_read_stream = FindTelemetryStream(true);
-  assert(tele_read_stream != nullptr);
-
-  toolbelt::FileDescriptor &wfd = tele_read_stream->pipe.WriteFd();
-
-  uint64_t len = command.ByteSizeLong();
-  std::vector<char> cmd_buffer(len + sizeof(uint32_t));
-  char *cmdbuf = cmd_buffer.data() + 4;
-  if (!command.SerializeToArray(cmdbuf, uint32_t(len))) {
-    return absl::InternalError("Failed to serialize telemetry command");
+  std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+  assert(tele_stream != nullptr);
+  toolbelt::FileDescriptor &fd = tele_stream->pipe.ReadFd();
+  if (!fd.Valid()) {
+    return absl::InternalError(absl::StrFormat(
+        "Telemetry socket for process %s is closed", Name()));
   }
-  // Copy length into buffer.
-  memcpy(cmd_buffer.data(), &len, sizeof(uint32_t));
-
-  // Write to pipe in a loop.
-  char *buf = cmd_buffer.data();
-  size_t remaining = len + sizeof(uint32_t);
-  while (remaining > 0) {
-    int wait_fd = c->Wait(wfd.Fd(), POLLOUT);
-    if (wait_fd != wfd.Fd()) {
-      break;
-    }
-    ssize_t n = ::write(wfd.Fd(), buf, remaining);
-    if (n <= 0) {
-      return absl::InternalError("Failed to write telemetry command");
-    }
-    remaining -= n;
-    buf += n;
-  }
-  return absl::OkStatus();
+  return ::stagezero::SendTelemetryMessage(command, fd.Fd(), c);
 }
 
 absl::Status Process::SendTelemetryShutdown(int exit_code, int timeout_secs,
@@ -1614,6 +1718,14 @@ absl::Status Process::CloseFileDescriptor(int fd) {
 }
 
 absl::Status Zygote::Start(co::Coroutine *c) {
+  // Spawn only applies virtual_process_group alongside virtual_process_user.
+  if (req_.opts().virtual_process_user().empty() &&
+      !req_.opts().virtual_process_group().empty()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Zygote %s sets virtual_process_group without virtual_process_user",
+        Name()));
+  }
+
   // Open a listening Unix Domain Socket for the zygote to connect to.
   toolbelt::UnixSocket listen_socket;
 
@@ -1625,6 +1737,11 @@ absl::Status Zygote::Start(co::Coroutine *c) {
   // Close temp file after we've opened the socket.
   close(socket_and_fd.second);
   if (!status.ok()) {
+    return status;
+  }
+  // The zygote connects by name, so neither it nor any other process we
+  // launch needs to inherit the listening socket.
+  if (absl::Status status = listen_socket.SetCloseOnExec(); !status.ok()) {
     return status;
   }
 
@@ -1650,11 +1767,26 @@ absl::Status Zygote::Start(co::Coroutine *c) {
                   proc->Name().c_str(), s.status().ToString().c_str());
       return;
     }
+    if (absl::Status status = s->SetCloseOnExec(); !status.ok()) {
+      client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                  "Unable to set close-on-exec on zygote %s control socket: %s",
+                  proc->Name().c_str(), status.ToString().c_str());
+      return;
+    }
     auto zygote = std::static_pointer_cast<Zygote>(proc);
-    zygote->SetControlSocket(std::move(*s));
+    if (absl::Status status = zygote->OpenControlChannel(std::move(*s));
+        !status.ok()) {
+      client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                  "Unable to open control channel to zygote %s: %s",
+                  proc->Name().c_str(), status.ToString().c_str());
+      return;
+    }
     client->Log(proc->Name(), toolbelt::LogLevel::kDebug,
                 "Zygote control socket open");
-    absl::Status eventStatus = client->SendProcessStartEvent(proc->GetId());
+    absl::Status eventStatus =
+        proc->SendsEventsToAllClients()
+            ? proc->GetStageZero().SendProcessStartEvent(proc->GetId())
+            : client->SendProcessStartEvent(proc->GetId());
     if (!eventStatus.ok()) {
       client->Log(proc->Name(), toolbelt::LogLevel::kError, "%s\n",
                   eventStatus.ToString().c_str());
@@ -1674,10 +1806,8 @@ absl::Status Zygote::Start(co::Coroutine *c) {
 
         ssize_t n = read(notify_fd, &pid_and_status, sizeof(pid_and_status));
         if (n <= 0) {
-          // EOF or error means zygote is no longer running.  Close all the
-          // notification pipes to the virtual processes using the zygote.
-          zygote->ForeachVirtualProcess(
-              [](std::shared_ptr<VirtualProcess> p) { p->CloseNotifyPipe(); });
+          // EOF or error means zygote is no longer running.
+          zygote->HandleNotificationsClosed();
           return;
         }
         if (n == sizeof(pid_and_status) &&
@@ -1686,14 +1816,7 @@ absl::Status Zygote::Start(co::Coroutine *c) {
           // both the process id and the status.
           int pid = (pid_and_status >> 32) & 0x7fffffff;
           int64_t status = pid_and_status & 0xffffffff;
-          StageZero &stagezero = client->GetStageZero();
-          auto p = stagezero.FindVirtualProcess(pid);
-          if (p != nullptr) {
-            p->Notify(status);
-          } else {
-            client->Log(proc->Name(), toolbelt::LogLevel::kError,
-                        "Can't find virtual process %d\n", pid);
-          }
+          zygote->HandleExitNotification(pid, status);
         }
       }
     }
@@ -1710,9 +1833,221 @@ std::pair<std::string, int> Zygote::BuildZygoteSocketName() {
   return std::make_pair(socket_file, tmpfd);
 }
 
-absl::StatusOr<std::pair<int, toolbelt::FileDescriptor>>
-Zygote::Spawn(const stagezero::control::LaunchVirtualProcessRequest &req,
-              const std::vector<std::shared_ptr<StreamInfo>> &streams) {
+// Processes forked while a trigger fd is open must not inherit it.
+static absl::StatusOr<toolbelt::TriggerFd> CreateCloseOnExecTriggerFd() {
+  absl::StatusOr<toolbelt::TriggerFd> trigger = toolbelt::TriggerFd::Create();
+  if (!trigger.ok()) {
+    return trigger.status();
+  }
+  if (absl::Status status = trigger->GetPollFd().SetCloseOnExec();
+      !status.ok()) {
+    return status;
+  }
+  return trigger;
+}
+
+// Carries a zygote response from the receiver coroutine to the coroutine
+// waiting in Spawn.
+struct Zygote::SpawnReply {
+  SpawnReply(toolbelt::TriggerFd t, std::shared_ptr<VirtualProcess> p)
+      : trigger(std::move(t)), process(std::move(p)) {}
+
+  void Complete(SpawnResult r) {
+    result = std::move(r);
+    trigger.Trigger();
+  }
+
+  toolbelt::TriggerFd trigger;
+  std::shared_ptr<VirtualProcess> process;
+  std::optional<SpawnResult> result;
+};
+
+absl::Status Zygote::OpenControlChannel(toolbelt::UnixSocket s) {
+  if (control_channel_open_) {
+    return absl::InternalError(
+        absl::StrFormat("Zygote %s already has a control channel", Name()));
+  }
+  absl::StatusOr<toolbelt::TriggerFd> trigger = CreateCloseOnExecTriggerFd();
+  if (!trigger.ok()) {
+    return trigger.status();
+  }
+  int write_fd = fcntl(s.GetFileDescriptor().Fd(), F_DUPFD_CLOEXEC, 0);
+  if (write_fd == -1) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to duplicate zygote %s control socket: %s",
+                        Name(), strerror(errno)));
+  }
+  control_write_socket_ = toolbelt::UnixSocket(write_fd, /*connected=*/true);
+  control_socket_ = std::move(s);
+  outgoing_spawns_trigger_ = std::move(*trigger);
+  control_channel_open_ = true;
+
+  auto zygote = std::static_pointer_cast<Zygote>(shared_from_this());
+  client_->AddCoroutine(std::make_unique<co::Coroutine>(
+      scheduler_,
+      [zygote](co::Coroutine *c) { zygote->ReceiveSpawnResponses(c); },
+      absl::StrFormat("%s spawn receiver", Name())));
+  client_->AddCoroutine(std::make_unique<co::Coroutine>(
+      scheduler_, [zygote](co::Coroutine *c) { zygote->SendSpawnRequests(c); },
+      absl::StrFormat("%s spawn sender", Name())));
+  return absl::OkStatus();
+}
+
+void Zygote::CloseControlChannel(const std::string &reason) {
+  if (!control_channel_open_) {
+    return;
+  }
+  control_channel_open_ = false;
+  client_->Log(Name(), toolbelt::LogLevel::kDebug,
+               "Zygote %s control channel closed: %s", Name().c_str(),
+               reason.c_str());
+  // Shut the socket down rather than closing it: the other channel coroutine
+  // may be waiting on it, and closing an fd that is in the epoll set removes
+  // it without waking the waiter.
+  (void)::shutdown(control_socket_.GetFileDescriptor().Fd(), SHUT_RDWR);
+  outgoing_spawns_.clear();
+  std::deque<std::shared_ptr<SpawnReply>> pending;
+  pending.swap(pending_spawn_replies_);
+  for (auto &reply : pending) {
+    reply->Complete(absl::InternalError(absl::StrFormat(
+        "Zygote %s control channel closed: %s", Name(), reason)));
+  }
+  early_exits_.clear();
+  outgoing_spawns_trigger_.Trigger();
+}
+
+void Zygote::SendSpawnRequests(co::Coroutine *c) {
+  while (control_channel_open_) {
+    if (outgoing_spawns_.empty()) {
+      outgoing_spawns_trigger_.Clear();
+      c->Wait(outgoing_spawns_trigger_.GetPollFd().Fd(), POLLIN);
+      continue;
+    }
+    // This is the only coroutine that writes to the socket, so a request and
+    // its fds are never interleaved with another request even when a send has
+    // to wait.
+    OutgoingSpawn spawn = std::move(outgoing_spawns_.front());
+    outgoing_spawns_.pop_front();
+    char *buf = spawn.buffer.data() + sizeof(int32_t);
+    size_t buflen = spawn.buffer.size() - sizeof(int32_t);
+    if (absl::StatusOr<ssize_t> n =
+            control_write_socket_.SendMessage(buf, buflen, c);
+        !n.ok()) {
+      CloseControlChannel(n.status().ToString());
+      return;
+    }
+    if (absl::Status status = control_write_socket_.SendFds(spawn.fds, c);
+        !status.ok()) {
+      CloseControlChannel(status.ToString());
+      return;
+    }
+  }
+}
+
+void Zygote::ReceiveSpawnResponses(co::Coroutine *c) {
+  while (control_channel_open_) {
+    absl::StatusOr<std::vector<char>> message =
+        control_socket_.ReceiveVariableLengthMessage(c);
+    if (!message.ok()) {
+      CloseControlChannel(message.status().ToString());
+      return;
+    }
+    if (message->empty()) {
+      CloseControlChannel("Zygote closed its control socket");
+      return;
+    }
+    std::vector<toolbelt::FileDescriptor> fds;
+    if (absl::Status status = control_socket_.ReceiveFds(fds, c);
+        !status.ok()) {
+      CloseControlChannel(status.ToString());
+      return;
+    }
+    control::SpawnResponse response;
+    if (!response.ParseFromArray(message->data(),
+                                 static_cast<int>(message->size()))) {
+      CloseControlChannel("Failed to parse spawn response");
+      return;
+    }
+    if (pending_spawn_replies_.empty()) {
+      CloseControlChannel("Zygote sent a spawn response with no request");
+      return;
+    }
+    std::shared_ptr<SpawnReply> reply =
+        std::move(pending_spawn_replies_.front());
+    pending_spawn_replies_.pop_front();
+    reply->Complete(CompleteSpawn(response, std::move(fds), reply->process));
+    if (pending_spawn_replies_.empty()) {
+      // No in-flight spawn can claim these, and keeping them risks matching a
+      // reused pid.
+      early_exits_.clear();
+    }
+  }
+}
+
+Zygote::SpawnResult
+Zygote::CompleteSpawn(const control::SpawnResponse &response,
+                      std::vector<toolbelt::FileDescriptor> fds,
+                      const std::shared_ptr<VirtualProcess> &process) {
+  if (!response.error().empty()) {
+    return absl::InternalError(response.error());
+  }
+  toolbelt::FileDescriptor pidfd;
+#if defined(__linux__) && HAVE_PIDFD
+  if (response.pidfd_index() < 0 ||
+      size_t(response.pidfd_index()) >= fds.size()) {
+    return absl::InternalError("Spawn response has an invalid pidfd index");
+  }
+  pidfd = std::move(fds[response.pidfd_index()]);
+#endif
+  // Track the process in the zygote (for notification pipe EOF) and in
+  // StageZero (for the pid lookup of exit notifications).
+  AddVirtualProcess(process);
+  if (!stagezero_.AddVirtualProcess(response.pid(), process)) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to add virtual process %s", process->Name()));
+  }
+  // The receiver can yield while reading this response, so the zygote may
+  // already have reported the process's exit, or closed its notification
+  // pipe, before it was registered.
+  if (auto it = early_exits_.find(response.pid()); it != early_exits_.end()) {
+    process->Notify(it->second);
+    early_exits_.erase(it);
+  } else if (notifications_closed_) {
+    process->CloseNotifyPipe();
+  }
+  return std::make_pair(response.pid(), std::move(pidfd));
+}
+
+void Zygote::HandleExitNotification(int pid, int64_t status) {
+  if (std::shared_ptr<Process> p = stagezero_.FindVirtualProcess(pid);
+      p != nullptr) {
+    p->Notify(status);
+    return;
+  }
+  // The pid may belong to a spawn whose response is still being read.
+  if (!pending_spawn_replies_.empty()) {
+    early_exits_[pid] = status;
+    return;
+  }
+  client_->Log(Name(), toolbelt::LogLevel::kError,
+               "Can't find virtual process %d\n", pid);
+}
+
+void Zygote::HandleNotificationsClosed() {
+  notifications_closed_ = true;
+  ForeachVirtualProcess(
+      [](std::shared_ptr<VirtualProcess> p) { p->CloseNotifyPipe(); });
+}
+
+Zygote::SpawnResult
+Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
+              const stagezero::control::LaunchVirtualProcessRequest &req,
+              const std::vector<std::shared_ptr<StreamInfo>> &streams,
+              co::Coroutine *c) {
+  if (!control_channel_open_) {
+    return absl::InternalError(
+        absl::StrFormat("Zygote %s: Socket is not connected", Name()));
+  }
   control::SpawnRequest spawn;
   spawn.set_name(req.opts().name());
   spawn.set_dso(req.proc().dso());
@@ -1753,13 +2088,9 @@ Zygote::Spawn(const stagezero::control::LaunchVirtualProcessRequest &req,
       fds.push_back(stream->pipe.ReadFd());
       spawn.set_parameters_events_fd_index(fd_index++);
       break;
-    case proto::StreamControl::TELEMETRY_READ:
-      fds.push_back(stream->pipe.ReadFd());
-      spawn.set_telemetry_read_fd_index(fd_index++);
-      break;
-    case proto::StreamControl::TELEMETRY_WRITE:
+    case proto::StreamControl::TELEMETRY:
       fds.push_back(stream->pipe.WriteFd());
-      spawn.set_telemetry_write_fd_index(fd_index++);
+      spawn.set_telemetry_fd_index(fd_index++);
       break;
     default:
       if (stream->disposition != proto::StreamControl::STAGEZERO) {
@@ -1809,8 +2140,18 @@ Zygote::Spawn(const stagezero::control::LaunchVirtualProcessRequest &req,
     *n = req.opts().ns();
   }
 
-  spawn.set_user(req.opts().user());
-  spawn.set_group(req.opts().group());
+  // A virtual process that names no user takes the zygote's virtual process
+  // user and group.  One that names a user but no group keeps that user's
+  // primary group.
+  if (req.opts().user().empty()) {
+    spawn.set_user(req_.opts().virtual_process_user());
+    spawn.set_group(req.opts().group().empty()
+                        ? req_.opts().virtual_process_group()
+                        : req.opts().group());
+  } else {
+    spawn.set_user(req.opts().user());
+    spawn.set_group(req.opts().group());
+  }
   spawn.set_cgroup(req.opts().cgroup());
 
   for (auto cpu : req.opts().cpus()) {
@@ -1835,44 +2176,24 @@ Zygote::Spawn(const stagezero::control::LaunchVirtualProcessRequest &req,
     return absl::InternalError("Failed to serialize spawn message");
   }
 
-  absl::StatusOr<ssize_t> n = control_socket_.SendMessage(buf, buflen);
-  if (!n.ok()) {
-    control_socket_.Close();
-    return n.status();
+  absl::StatusOr<toolbelt::TriggerFd> trigger = CreateCloseOnExecTriggerFd();
+  if (!trigger.ok()) {
+    return trigger.status();
   }
+  auto reply =
+      std::make_shared<SpawnReply>(std::move(*trigger), std::move(process));
+  pending_spawn_replies_.push_back(reply);
+  outgoing_spawns_.push_back(
+      OutgoingSpawn{.buffer = std::move(buffer), .fds = std::move(fds)});
+  outgoing_spawns_trigger_.Trigger();
 
-  if (absl::Status s = control_socket_.SendFds(fds); !s.ok()) {
-    control_socket_.Close();
-    return s;
+  // The reply is completed exactly once: by the receiver or by
+  // CloseControlChannel.
+  int reply_fd = reply->trigger.GetPollFd().Fd();
+  while (!reply->result.has_value()) {
+    c->Wait(reply_fd, POLLIN);
   }
-
-  // Wait for response and put it in the same buffer we used for send.
-  n = control_socket_.ReceiveMessage(buffer.data(), buffer.size());
-  if (!n.ok()) {
-    control_socket_.Close();
-    return n.status();
-  }
-
-  fds.clear();
-  if (absl::Status s = control_socket_.ReceiveFds(fds); !s.ok()) {
-    control_socket_.Close();
-    return s;
-  }
-
-  control::SpawnResponse response;
-  if (!response.ParseFromArray(buffer.data(), *n)) {
-    control_socket_.Close();
-    return absl::InternalError("Failed to parse spawn response");
-  }
-  if (!response.error().empty()) {
-    return absl::InternalError(response.error());
-  }
-#if defined(__linux__) && HAVE_PIDFD
-  toolbelt::FileDescriptor pidfd(std::move(fds[response.pidfd_index()]));
-  return std::make_pair(response.pid(), std::move(pidfd));
-#else
-  return std::make_pair(response.pid(), toolbelt::FileDescriptor());
-#endif
+  return std::move(*reply->result);
 }
 
 VirtualProcess::VirtualProcess(
@@ -1890,6 +2211,7 @@ VirtualProcess::VirtualProcess(
   SetUserAndGroup(req.opts().user(), req.opts().group());
   SetCgroup(req.opts().cgroup());
   SetDetached(req.opts().detached());
+  SetDaemon(req.opts().daemon());
   critical_ = req.opts().critical();
   if (req.opts().has_ns()) {
     Namespace n;
@@ -1933,8 +2255,13 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
     return status;
   }
 
-  absl::StatusOr<std::pair<int, toolbelt::FileDescriptor>> pids =
-      zygote_->Spawn(req_, GetStreams());
+#if defined(__linux__)
+  if (absl::Status status = BuildLinuxParameters(); !status.ok()) {
+    return status;
+  }
+#endif
+
+  Zygote::SpawnResult pids = zygote_->Spawn(vproc, req_, GetStreams(), c);
   if (!pids.ok()) {
     return absl::InternalError(
         absl::StrFormat("Failed to spawn virtual process %s: %s", Name(),
@@ -1946,65 +2273,40 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
   SetPidFd(std::move(pids->second));
 #endif
 
-  zygote_->AddVirtualProcess(vproc);
-  if (!client_->GetStageZero().AddVirtualProcess(pids->first, vproc)) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to add virtual process %s", Name()));
-  }
-
-  if (req_.opts().notify()) {
-    // Wait for notification from process.
-    std::shared_ptr<StreamInfo> s = FindNotifyStream();
-    if (s != nullptr) {
-      int notify_fd = s->pipe.ReadFd().Fd();
-      uint64_t timeout_ns = StartupTimeoutSecs() * 1000000000LL;
-      int wait_fd = c->Wait(notify_fd, POLLIN, timeout_ns);
-      if (wait_fd == -1) {
-        // Timeout waiting for notification.
-        client_->Log(
-            Name(), toolbelt::LogLevel::kError,
-            "Process %s failed to notify us of startup after %d seconds",
-            Name().c_str(), StartupTimeoutSecs());
-
-        // Stop the process as it failed to notify us.
-        (void)Stop(c);
-        return absl::OkStatus();
-      }
-      // Read the data from the notify pipe.
-      int64_t val;
-      (void)read(notify_fd, &val, 8);
-      // Nothing to interpret from this (yet?)
-
-      client_->Log(Name(), toolbelt::LogLevel::kDebug,
-                   "Process %s notified us of startup", Name().c_str());
-    }
-  }
-
-  // Run a coroutine to process commands from the parameter stream.
+  // Run a coroutine to process commands from the parameter stream.  This is
+  // started before the process is ready so it can use parameters during its
+  // startup.
   RunParameterServer();
   if (UseTelemetry()) {
     RunTelemetryServer();
   }
 
+  // As for a static process, the launch completes once the process exists.
+  // Readiness is reported as a start event and any exit, including one before
+  // readiness, as a stop event.
   client_->AddCoroutine(std::make_unique<co::Coroutine>(
       scheduler_,
       [proc, vproc, zygote = zygote_, client = client_](co::Coroutine *c2) {
-        // Send start event to client.
         absl::Status eventStatus;
-        if (proc->IsDetached()) {
-          eventStatus =
-              proc->GetStageZero().SendProcessStartEvent(proc->GetId());
-        } else {
-          eventStatus = client->SendProcessStartEvent(proc->GetId());
-        }
-        if (!eventStatus.ok()) {
-          client->Log(proc->Name(), toolbelt::LogLevel::kError, "%s",
-                      eventStatus.ToString().c_str());
-          return;
+        if (vproc->WaitForReadiness(c2)) {
+          // Send start event to client.
+          if (proc->SendsEventsToAllClients()) {
+            eventStatus =
+                proc->GetStageZero().SendProcessStartEvent(proc->GetId());
+          } else {
+            eventStatus = client->SendProcessStartEvent(proc->GetId());
+          }
+          if (!eventStatus.ok()) {
+            client->Log(proc->Name(), toolbelt::LogLevel::kError, "%s",
+                        eventStatus.ToString().c_str());
+          }
         }
 
         int status = vproc->WaitForZygoteNotification(c2);
         zygote->RemoveVirtualProcess(vproc);
+        // As for a static process, it may have exited without being stopped,
+        // in which case it is still in the maps.
+        client->TryRemoveProcess(proc);
 
         bool signaled = WIFSIGNALED(status);
         bool exited = WIFEXITED(status);
@@ -2025,7 +2327,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
                       "Virtual process %s received signal %d \"%s\"",
                       proc->Name().c_str(), term_sig, strsignal(term_sig));
         }
-        if (proc->IsDetached()) {
+        if (proc->SendsEventsToAllClients()) {
           eventStatus = proc->GetStageZero().SendProcessStopEvent(
               proc->GetId(), !signaled, exit_status, term_sig);
         } else {
@@ -2038,13 +2340,6 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
           return;
         }
       }));
-
-#if defined(__linux__)
-  if (absl::Status status = BuildLinuxParameters(); !status.ok()) {
-    return status;
-  }
-#endif
-
   return absl::OkStatus();
 }
 
@@ -2087,6 +2382,47 @@ int VirtualProcess::Wait() {
     return 127;
   }
   return 0;
+}
+
+bool VirtualProcess::WaitForReadiness(co::Coroutine *c) {
+  if (!WillNotify()) {
+    return true;
+  }
+  std::shared_ptr<StreamInfo> s = FindNotifyStream();
+  if (s == nullptr) {
+    return true;
+  }
+  int notify_fd = s->pipe.ReadFd().Fd();
+  int exit_fd = notify_pipe_.ReadFd().Fd();
+  uint64_t timeout_ns = StartupTimeoutSecs() * 1000000000LL;
+  int wait_fd =
+      c->Wait(std::vector<int>{notify_fd, exit_fd}, POLLIN, timeout_ns);
+  if (wait_fd == -1) {
+    client_->Log(Name(), toolbelt::LogLevel::kError,
+                 "Process %s failed to notify us of startup after %d seconds",
+                 Name().c_str(), StartupTimeoutSecs());
+    // Stop the process as it failed to notify us.
+    (void)Stop(c);
+    return false;
+  }
+  if (wait_fd == exit_fd) {
+    // The process exited (or the zygote did) before becoming ready.  The exit
+    // status is left in the pipe for WaitForZygoteNotification.
+    return false;
+  }
+  int64_t val;
+  ssize_t n = read(notify_fd, &val, sizeof(val));
+  if (n != sizeof(val)) {
+    // As for a static process, it keeps running without a start event and
+    // the client can stop it.
+    client_->Log(Name(), toolbelt::LogLevel::kError,
+                 "Failed to read startup notification from process %s: %s",
+                 Name().c_str(), n == -1 ? strerror(errno) : "unexpected EOF");
+    return false;
+  }
+  client_->Log(Name(), toolbelt::LogLevel::kDebug,
+               "Process %s notified us of startup", Name().c_str());
+  return true;
 }
 
 int VirtualProcess::WaitForZygoteNotification(co::Coroutine *c) {
