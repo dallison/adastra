@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -26,6 +27,11 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace {
 
@@ -71,6 +77,58 @@ std::vector<pid_t> FindPids(const std::string &exe, const std::string &tag) {
   if (ec) {
     exe_path = exe;
   }
+#if defined(__APPLE__)
+  int n = proc_listallpids(nullptr, 0);
+  if (n <= 0) {
+    return pids;
+  }
+  std::vector<pid_t> all(n * 2);
+  n = proc_listallpids(all.data(), int(all.size() * sizeof(pid_t)));
+  for (int i = 0; i < n; i++) {
+    pid_t pid = all[i];
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(pid, path, sizeof(path)) <= 0) {
+      continue;
+    }
+    std::error_code path_ec;
+    std::filesystem::path target = std::filesystem::canonical(path, path_ec);
+    if (path_ec || target != exe_path) {
+      continue;
+    }
+    // KERN_PROCARGS2 is argc followed by the exec path, NUL padding, the
+    // NUL-separated argv strings and then the environment.
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t size = 0;
+    if (sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0) {
+      continue;
+    }
+    std::vector<char> args(size);
+    if (sysctl(mib, 3, args.data(), &size, nullptr, 0) != 0 ||
+        size < sizeof(int)) {
+      continue;
+    }
+    int argc;
+    memcpy(&argc, args.data(), sizeof(argc));
+    const char *p = args.data() + sizeof(argc);
+    const char *end = args.data() + size;
+    p += strnlen(p, end - p);
+    while (p < end && *p == '\0') {
+      p++;
+    }
+    bool found = false;
+    for (int a = 0; a < argc && p < end; a++) {
+      std::string arg(p, strnlen(p, end - p));
+      if (arg.find(tag) != std::string::npos) {
+        found = true;
+        break;
+      }
+      p += arg.size() + 1;
+    }
+    if (found) {
+      pids.push_back(pid);
+    }
+  }
+#else
   for (auto &entry : std::filesystem::directory_iterator("/proc", ec)) {
     std::string name = entry.path().filename().string();
     if (name.empty() ||
@@ -90,7 +148,15 @@ std::vector<pid_t> FindPids(const std::string &exe, const std::string &tag) {
       pids.push_back(std::stoi(name));
     }
   }
+#endif
   return pids;
+}
+
+// Test runs can be concurrent (e.g. --runs_per_test) and FindPids matches
+// processes system-wide, so tags must differ between test processes.  The
+// trailing '.' stops one pid's tag matching as a prefix of another's.
+std::string UniqueTag(const std::string &name) {
+  return absl::StrFormat("%s.%d.", name, getpid());
 }
 
 bool WaitFor(const std::function<bool()> &pred,
@@ -342,7 +408,7 @@ TEST_F(EarlyBootTest, LaunchesVirtualProcessFromZygote) {
 }
 
 TEST_F(EarlyBootTest, RestartsProcessThatDies) {
-  const std::string tag = "early_boot_restart_static";
+  const std::string tag = UniqueTag("early_boot_restart_static");
   ASSERT_TRUE(StartStageZero(LoopProcess("worker", tag)));
   ASSERT_TRUE(stagezero_.WaitForReady(10s));
   ASSERT_TRUE(
@@ -402,7 +468,7 @@ TEST_F(EarlyBootTest, RestartsVirtualProcessThatDies) {
 }
 
 TEST_F(EarlyBootTest, StopsProcessesOnShutdown) {
-  const std::string tag = "early_boot_shutdown";
+  const std::string tag = UniqueTag("early_boot_shutdown");
   ASSERT_TRUE(StartStageZero(LoopProcess("worker", tag)));
   ASSERT_TRUE(stagezero_.WaitForReady(10s));
   ASSERT_TRUE(
@@ -434,7 +500,7 @@ TEST_F(EarlyBootTest, RejectsCgroupNotInList) {
 // Capcom shares the daemons that early boot started, and doesn't stop any
 // daemons when their subsystems go offline.
 TEST_F(EarlyBootTest, CapcomSharesDaemons) {
-  const std::string shared_tag = "early_boot_shared_daemon";
+  const std::string shared_tag = UniqueTag("early_boot_shared_daemon");
   ASSERT_TRUE(StartStageZero(LoopProcess("shared_daemon", shared_tag, true)));
   ASSERT_TRUE(stagezero_.WaitForReady(10s));
   std::vector<pid_t> shared_pids;
@@ -475,9 +541,9 @@ TEST_F(EarlyBootTest, CapcomSharesDaemons) {
         .daemon = daemon,
     };
   };
-  const std::string capcom_daemon_tag = "early_boot_capcom_daemon";
-  const std::string worker_tag = "early_boot_capcom_worker";
-  const std::string app_tag = "early_boot_capcom_app";
+  const std::string capcom_daemon_tag = UniqueTag("early_boot_capcom_daemon");
+  const std::string worker_tag = UniqueTag("early_boot_capcom_worker");
+  const std::string app_tag = UniqueTag("early_boot_capcom_app");
 
   // A subsystem with only a daemon that is already running, one that mixes
   // a daemon with a normal process, and a top level one.

@@ -2690,7 +2690,11 @@ TEST_F(CapcomTest, AllParameterTypes) {
   // Get all the parameters.
   auto params = client.GetParameters();
   ASSERT_TRUE(params.ok());
-  ASSERT_EQ(12, params->size());
+  // The params process adds its own parameters under /foo concurrently.
+  ASSERT_EQ(12, std::count_if(params->begin(), params->end(),
+                              [](const adastra::parameters::Parameter &p) {
+                                return p.name.rfind("/parameter/", 0) == 0;
+                              }));
 
   // Print the parameters.
   for (auto &p : *params) {

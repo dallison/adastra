@@ -14,7 +14,9 @@
 #include <fstream>
 #include <grp.h>
 #include <inttypes.h>
+#if defined(__linux__)
 #include <linux/capability.h>
+#endif
 #include <pwd.h>
 #include <memory>
 #include <signal.h>
@@ -1418,14 +1420,14 @@ TEST_F(ClientTest, VirtualProcessesDefaultToZygoteVirtualProcessUser) {
                                       nobody->pw_uid, adm->gr_gid)),
             std::string::npos)
       << data;
-
+#if defined(__linux__)
   // Requested capabilities survive the change of user, and only those.
   data = run_probe("nobody", "", {"CAP_NET_BIND_SERVICE"});
   EXPECT_NE(data.find(absl::StrFormat("cap_eff: %llx\n",
                                       1ULL << CAP_NET_BIND_SERVICE)),
             std::string::npos)
       << data;
-
+#endif
   ASSERT_TRUE(client.StopProcess(zygote->process_id).ok());
   WaitForEvent(client, adastra::stagezero::control::Event::kStop);
 }

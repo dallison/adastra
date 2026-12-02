@@ -15,8 +15,11 @@
 #include <ctype.h>
 #include <syslog.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
+#include <dirent.h>
 #include <iostream>
 #include <fcntl.h>
 #include <limits.h>
@@ -76,6 +79,53 @@ static absl::Status ResetSignals() {
       return absl::InternalError(
           absl::StrFormat("Failed to reset disposition for signal %d: %s", sig,
                           strerror(errno)));
+    }
+  }
+  return absl::OkStatus();
+}
+
+// Marks every open fd above stderr close-on-exec, except those in `keep`
+// which have the flag cleared.  Used in a forked child before exec so that
+// the process inherits only the fds it was given, whoever opened the rest.
+static absl::Status SetCloseOnExecExcept(const std::vector<int> &keep) {
+#if defined(__linux__)
+  const char *fd_dir = "/proc/self/fd";
+#else
+  const char *fd_dir = "/dev/fd";
+#endif
+  std::vector<int> fds;
+  if (DIR *dir = opendir(fd_dir); dir != nullptr) {
+    while (struct dirent *entry = readdir(dir)) {
+      if (entry->d_name[0] == '.') {
+        continue;
+      }
+      int fd = atoi(entry->d_name);
+      if (fd > STDERR_FILENO && fd != dirfd(dir)) {
+        fds.push_back(fd);
+      }
+    }
+    closedir(dir);
+  } else {
+    // No fd directory (e.g. /proc not mounted): try every possible fd.
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0 || max_fd > 65536) {
+      max_fd = 65536;
+    }
+    for (int fd = STDERR_FILENO + 1; fd < max_fd; fd++) {
+      fds.push_back(fd);
+    }
+  }
+
+  for (int fd : fds) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags == -1) {
+      continue;
+    }
+    bool inherit = std::find(keep.begin(), keep.end(), fd) != keep.end();
+    int new_flags = inherit ? flags & ~FD_CLOEXEC : flags | FD_CLOEXEC;
+    if (new_flags != flags && fcntl(fd, F_SETFD, new_flags) == -1) {
+      return absl::InternalError(absl::StrFormat(
+          "Failed to set close-on-exec on fd %d: %s", fd, strerror(errno)));
     }
   }
   return absl::OkStatus();
@@ -1388,6 +1438,29 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
     // signals (StageZero ignores SIGPIPE).
     if (absl::Status status = ResetSignals(); !status.ok()) {
       std::cerr << "Failed to reset signals: " << status << std::endl;
+      _exit(1);
+    }
+
+    // The process keeps its redirected streams, the StageZero fds it shares
+    // and the process ends of the channel streams it was told about in the
+    // environment.  Everything else is closed by execve.
+    std::vector<int> inherited_fds;
+    for (auto &stream : streams_) {
+      if (stream->disposition == proto::StreamControl::CLOSE) {
+        continue;
+      }
+      if (IsChannelStream(stream->disposition)) {
+        inherited_fds.push_back(stream->direction ==
+                                        proto::StreamControl::OUTPUT
+                                    ? stream->pipe.WriteFd().Fd()
+                                    : stream->pipe.ReadFd().Fd());
+      } else {
+        inherited_fds.push_back(stream->fd);
+      }
+    }
+    if (absl::Status status = SetCloseOnExecExcept(inherited_fds);
+        !status.ok()) {
+      std::cerr << status << std::endl;
       _exit(1);
     }
 
