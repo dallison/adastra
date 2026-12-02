@@ -15,7 +15,11 @@
 
 ABSL_FLAG(std::string, hostname, "localhost",
           "StageZero hostname (or IP address)");
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 512, "StageZero listening port");
+#else
 ABSL_FLAG(int, port, 6522, "StageZero listening port");
+#endif
 
 namespace adastra::stagezero {
 

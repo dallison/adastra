@@ -20,7 +20,11 @@ adastra::early_boot::EarlyBoot *g_early_boot;
 // Counts SIGINT and SIGTERM so that repeating one escalates the shutdown.
 static std::atomic<int> g_shutdown_signals{0};
 
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 512, "TCP listening port");
+#else
 ABSL_FLAG(int, port, 6522, "TCP listening port");
+#endif
 ABSL_FLAG(int, notify_fd, -1, "Notification file descriptor");
 ABSL_FLAG(std::string, listen_address, "",
           "IP Address or hostname to listen on");

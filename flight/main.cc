@@ -27,9 +27,15 @@ static void Signal(int sig) {
 }
 
 ABSL_FLAG(std::string, config_root_dir, "", "Root director for configuration");
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, port, 514, "TCP listening port");
+ABSL_FLAG(int, notify_fd, -1, "Notification file descriptor");
+ABSL_FLAG(int, capcom_port, 513, "Capcom client port");
+#else
 ABSL_FLAG(int, port, 6524, "TCP listening port");
 ABSL_FLAG(int, notify_fd, -1, "Notification file descriptor");
 ABSL_FLAG(int, capcom_port, 6523, "Capcom client port");
+#endif
 ABSL_FLAG(bool, silent, false, "Don't log messages to output");
 ABSL_FLAG(std::string, listen_address, "",
           "IP Address or hostname to listen on");
