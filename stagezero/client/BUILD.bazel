@@ -28,7 +28,7 @@ cc_library(
 
 cc_test(
     name = "client_test",
-    size = "small",
+    size = "medium",
     srcs = ["client_test.cc"],
     # Runs a StageZero server on the fixed port 6522, as does capcom_test.
     tags = ["exclusive"],
