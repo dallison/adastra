@@ -145,6 +145,19 @@ std::string GetRunfilesDir() {
 }
 
 absl::Status StageZero::Run() {
+  if (absl::Status status = Start(); !status.ok()) {
+    return status;
+  }
+  co_scheduler_.SetCompletionCallback(
+      [this](co::Coroutine *c) { CoroutineFinished(c); });
+
+  co_scheduler_.Run();
+
+  Shutdown();
+  return absl::OkStatus();
+}
+
+absl::Status StageZero::Start() {
   // Work out the runfiles directory and set a variable
   std::string runfiles_dir;
   char *runfiles = getenv("RUNFILES_DIR");
@@ -159,21 +172,20 @@ absl::Status StageZero::Run() {
 
   logger_.Log(toolbelt::LogLevel::kInfo, "StageZero running on address %s",
               addr_.ToString().c_str());
-  toolbelt::TCPSocket listen_socket;
 
-  if (absl::Status status = listen_socket.SetCloseOnExec(); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
     return status;
   }
 
-  if (absl::Status status = listen_socket.SetReuseAddr(); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
     return status;
   }
 
-  if (absl::Status status = listen_socket.SetReusePort(); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
     return status;
   }
 
-  if (absl::Status status = listen_socket.Bind(addr_, true); !status.ok()) {
+  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
     return status;
   }
 
@@ -183,23 +195,15 @@ absl::Status StageZero::Run() {
     (void)::write(notify_fd_.Fd(), &val, 8);
   }
 
-  // Register a callback to be called when a coroutine completes.  The
-  // server keeps track of all coroutines created.
-  // This deletes them when they are done.
-  co_scheduler_.SetCompletionCallback(
-      [this](co::Coroutine *c) { coroutines_.erase(c); });
-
   // Start the listener coroutine.
-  coroutines_.insert(
-      std::make_unique<co::Coroutine>(co_scheduler_,
-                                      [this, &listen_socket](co::Coroutine *c) {
-                                        ListenerCoroutine(listen_socket, c);
-                                      },
-                                      "Listener Socket"));
+  coroutines_.insert(std::make_unique<co::Coroutine>(
+      co_scheduler_,
+      [this](co::Coroutine *c) { ListenerCoroutine(listen_socket_, c); },
+      "Listener Socket"));
+  return absl::OkStatus();
+}
 
-  // Run the coroutine main loop.
-  co_scheduler_.Run();
-
+void StageZero::Shutdown() {
   KillAllProcesses();
 
   // Notify that we are stopped.
@@ -207,8 +211,6 @@ absl::Status StageZero::Run() {
     int64_t val = kStopped;
     (void)::write(notify_fd_.Fd(), &val, 8);
   }
-
-  return absl::OkStatus();
 }
 
 void StageZero::KillAllProcesses() {
@@ -328,17 +330,27 @@ StageZero::UploadParameters(const std::vector<parameters::Parameter> &params,
   return absl::OkStatus();
 }
 
+// Sending an event can wait, and a process can exit and be removed while it
+// does, so these iterate over a copy of the processes.
+std::vector<std::shared_ptr<Process>> StageZero::ProcessesSnapshot() const {
+  std::vector<std::shared_ptr<Process>> procs;
+  for (auto &[id, proc] : processes_) {
+    procs.push_back(proc);
+  }
+  return procs;
+}
+
 void StageZero::SendParameterUpdateEventToProcesses(
     const std::string &name, const parameters::Value &value, co::Coroutine *c) {
-  for (auto &proc : processes_) {
-    proc.second->SendParameterUpdateEvent(name, value, c);
+  for (auto &proc : ProcessesSnapshot()) {
+    proc->SendParameterUpdateEvent(name, value, c);
   }
 }
 
 void StageZero::SendParameterDeleteEventToProcesses(const std::string &name,
                                                     co::Coroutine *c) {
-  for (auto &proc : processes_) {
-    proc.second->SendParameterDeleteEvent(name, c);
+  for (auto &proc : ProcessesSnapshot()) {
+    proc->SendParameterDeleteEvent(name, c);
   }
 }
 

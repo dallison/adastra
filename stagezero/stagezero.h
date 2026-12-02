@@ -34,8 +34,18 @@ public:
             const std::string &runfiles_dir = "", int notify_fd = -1,
             const std::string &cgroup_root_dir = "/sys/fs/cgroup");
   ~StageZero();
+
+  // Start, run the scheduler until stopped, then Shutdown.
   absl::Status Run();
   void Stop();
+
+  // For sharing the scheduler with other servers: Start adds StageZero's
+  // coroutines to the scheduler without running it, the scheduler's completion
+  // callback must pass every finished coroutine to CoroutineFinished, and
+  // Shutdown is called after the scheduler stops.
+  absl::Status Start();
+  void Shutdown();
+  void CoroutineFinished(co::Coroutine *c) { coroutines_.erase(c); }
 
   void ShowCoroutines() { co_scheduler_.Show(); }
 
@@ -226,6 +236,7 @@ private:
   absl::Status SendProcessStartEvent(const std::string &process_id);
   absl::Status SendProcessStopEvent(const std::string &process_id, bool exited,
                                     int exit_status, int term_signal);
+  std::vector<std::shared_ptr<Process>> ProcessesSnapshot() const;
   void SendParameterUpdateEventToProcesses(const std::string &name,
                                            const parameters::Value &value,
                                            co::Coroutine *c);
@@ -259,6 +270,7 @@ private:
 
   co::CoroutineScheduler &co_scheduler_;
   toolbelt::InetAddress addr_;
+  toolbelt::TCPSocket listen_socket_;
   std::string runfiles_dir_;
   toolbelt::FileDescriptor notify_fd_;
   std::string compute_;

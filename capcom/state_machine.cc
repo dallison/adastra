@@ -58,15 +58,20 @@ void Subsystem::RunSubsystemInState(
   std::chrono::nanoseconds time_remaining =
       std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
   while (subsystem->running_) {
+    // An umbilical may let go of its client while we wait, so hold on to the
+    // clients until we're done with their fds.
+    std::vector<std::shared_ptr<stagezero::Client>> clients;
     std::vector<int> fds;
     for (auto & [ name, umbilical ] : umbilicals_) {
-      if (!umbilical.IsConnected()) {
+      if (!umbilical->IsConnected()) {
         continue;
       }
-      if (!umbilical.GetClient()->GetEventFd().Valid()) {
+      std::shared_ptr<stagezero::Client> client = umbilical->GetClient();
+      if (!client->GetEventFd().Valid()) {
         continue;
       }
-      fds.push_back(umbilical.GetClient()->GetEventFd().Fd());
+      fds.push_back(client->GetEventFd().Fd());
+      clients.push_back(std::move(client));
     }
     fds.push_back(subsystem->interrupt_.GetPollFd().Fd());
     fds.push_back(subsystem->message_ready_.GetPollFd().Fd());
@@ -94,9 +99,9 @@ void Subsystem::RunSubsystemInState(
       // Find the umbilical client associated with the fd.  There will be about
       // one or two clients per subsystem, most likely, so a linear
       // search is fine.
-      for (auto & [ name, umbilical ] : umbilicals_) {
-        if (fd == umbilical.GetClient()->GetEventFd().Fd()) {
-          found_client = umbilical.GetClient();
+      for (auto &client : clients) {
+        if (fd == client->GetEventFd().Fd()) {
+          found_client = client;
           event_source = EventSource::kStageZero;
           break;
         }

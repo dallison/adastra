@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -44,11 +45,26 @@ class FlightDirector {
                  int notify_fd);
   ~FlightDirector();
 
+  // Start, run the scheduler until stopped, then Shutdown.  Fails if Flight
+  // Director couldn't connect to Capcom.
   absl::Status Run();
   void Stop();
 
+  // For sharing the scheduler with other servers: Start adds Flight
+  // Director's coroutines to the scheduler without running it, the
+  // scheduler's completion callback must pass every finished coroutine to
+  // CoroutineFinished, and Shutdown is called after the scheduler stops.  If
+  // it can't connect to Capcom it stops the scheduler and StartupStatus says
+  // why.
+  absl::Status Start();
+  void Shutdown();
+  void CoroutineFinished(co::Coroutine *c) { coroutines_.erase(c); }
+  const absl::Status &StartupStatus() const { return startup_status_; }
+
  private:
   friend class ClientHandler;
+
+  absl::Status ConnectToCapcom(co::Coroutine *c);
 
   absl::Status HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
                                         co::Coroutine *c);
@@ -116,6 +132,7 @@ class FlightDirector {
 
   co::CoroutineScheduler &co_scheduler_;
   toolbelt::InetAddress addr_;
+  toolbelt::TCPSocket listen_socket_;
   toolbelt::InetAddress capcom_addr_;
   std::string root_dir_;
   bool log_to_output_ = true;
@@ -137,6 +154,7 @@ class FlightDirector {
 
   std::vector<std::shared_ptr<ClientHandler>> client_handlers_;
   bool running_ = false;
+  absl::Status startup_status_;
   toolbelt::Logger logger_;
 
   static constexpr size_t kMaxEvents = 16384;

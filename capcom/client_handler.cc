@@ -686,7 +686,8 @@ void ClientHandler::HandleSetParameter(const proto::SetParameterRequest &req,
                                        co::Coroutine *c) {
   parameters::Value v;
   v.FromProto(req.value());
-  if (absl::Status status = capcom_.SetParameter(req.name(), v); !status.ok()) {
+  if (absl::Status status = capcom_.SetParameter(req.name(), v, c);
+      !status.ok()) {
     response->set_error(status.ToString());
   }
 }
@@ -768,7 +769,8 @@ void ClientHandler::HandleRemoveCgroups(const proto::RemoveCgroupsRequest &req,
   if (req.compute().empty()) {
     // No compute specified, apply to all computes.
     if (req.cgroups().empty()) {
-      if (absl::Status status = capcom_.RemoveAllCgroups(""); !status.ok()) {
+      if (absl::Status status = capcom_.RemoveAllCgroups("", c);
+          !status.ok()) {
         response->set_error(status.ToString());
         return;
       }
@@ -786,7 +788,7 @@ void ClientHandler::HandleRemoveCgroups(const proto::RemoveCgroupsRequest &req,
 
   // Apply to specified computes.
   if (req.cgroups().empty()) {
-    if (absl::Status status = capcom_.RemoveAllCgroups(req.compute());
+    if (absl::Status status = capcom_.RemoveAllCgroups(req.compute(), c);
         !status.ok()) {
       response->set_error(status.ToString());
       return;

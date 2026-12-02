@@ -8,6 +8,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "co/coroutine.h"
+#include "common/coroutine_mutex.h"
 #include "toolbelt/sockets.h"
 #include <memory>
 
@@ -59,6 +60,10 @@ protected:
   std::string name_ = "";
   co::Coroutine *co_;
   toolbelt::TCPSocket command_socket_;
+  // Coroutines sharing a client wait on the same command socket, so only one
+  // of them may have a request outstanding or it might read another's
+  // response.
+  CoroutineMutex command_mutex_;
 
   toolbelt::TCPSocket event_socket_;
   char event_buffer_[kMaxMessageSize];
@@ -150,6 +155,7 @@ absl::Status TCPClient<Request, Response, Event>::SendRequestReceiveResponse(
     return absl::InternalError("Failed to serialize request");
   }
 
+  CoroutineLock lock(command_mutex_, c);
   absl::StatusOr<ssize_t> n = command_socket_.SendMessage(sendbuf, reqlen, c);
   if (!n.ok()) {
     command_socket_.Close();

@@ -94,32 +94,51 @@ void FlightDirector::ListenerCoroutine(toolbelt::TCPSocket &listen_socket,
 }
 
 absl::Status FlightDirector::Run() {
-  toolbelt::TCPSocket listen_socket;
-
-  if (absl::Status status = listen_socket.SetReuseAddr(); !status.ok()) {
+  if (absl::Status status = Start(); !status.ok()) {
     return status;
   }
+  co_scheduler_.SetCompletionCallback(
+      [this](co::Coroutine *c) { CoroutineFinished(c); });
 
-  if (absl::Status status = listen_socket.SetReusePort(); !status.ok()) {
-    return status;
+  co_scheduler_.Run();
+
+  Shutdown();
+  return startup_status_;
+}
+
+void FlightDirector::Shutdown() {
+  // Notify that we are stopped.
+  if (notify_fd_.Valid()) {
+    int64_t val = kStopped;
+    (void)::write(notify_fd_.Fd(), &val, 8);
   }
+}
 
-  if (absl::Status status = listen_socket.Bind(addr_, true); !status.ok()) {
-    return status;
-  }
-
-  // Connect to capcom.
+absl::Status FlightDirector::ConnectToCapcom(co::Coroutine *c) {
   // We have two capcom clients, one for autostart subsystems that need to
   // continue running, and the other for regular subsystems.
   if (absl::Status status = autostart_capcom_client_->Init(
-          capcom_addr_, "FlightDirector", kLogMessageEvents);
+          capcom_addr_, "FlightDirector", kLogMessageEvents, c);
       !status.ok()) {
     return status;
   }
+  return capcom_client_.Init(capcom_addr_, "FlightDirector", kAllEvents, c);
+}
 
-  if (absl::Status status =
-          capcom_client_.Init(capcom_addr_, "FlightDirector", kAllEvents);
-      !status.ok()) {
+absl::Status FlightDirector::Start() {
+  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
+    return status;
+  }
+
+  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
+    return status;
+  }
+
+  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
+    return status;
+  }
+
+  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
     return status;
   }
 
@@ -133,35 +152,40 @@ absl::Status FlightDirector::Run() {
     return status;
   }
 
-  // Notify listener that we are ready.
-  if (notify_fd_.Valid()) {
-    int64_t val = kReady;
-    (void)::write(notify_fd_.Fd(), &val, 8);
-  }
-
-  // Register a callback to be called when a coroutine completes.  The
-  // server keeps track of all coroutines created.
-  // This deletes them when they are done.
-  co_scheduler_.SetCompletionCallback(
-      [this](co::Coroutine *c) { coroutines_.erase(c); });
-
-  // Start the listener coroutine.
-  coroutines_.insert(
-      std::make_unique<co::Coroutine>(co_scheduler_,
-                                      [this, &listen_socket](co::Coroutine *c) {
-                                        ListenerCoroutine(listen_socket, c);
-                                      },
-                                      "Listener Socket"));
-
-  // The Event Monitor coroutine takes incoming events from Capcom and forwards
-  // them to all clients.
-  coroutines_.insert(std::make_unique<co::Coroutine>(
-      co_scheduler_, [this](co::Coroutine *c) { EventMonitorCoroutine(c); },
-      "Event Monitor"));
-
-  // Add all subsystems and computes to capcom.
+  // Capcom may be running on this scheduler, so connect to it from a
+  // coroutine and only start serving clients once connected.
   coroutines_.insert(
       std::make_unique<co::Coroutine>(co_scheduler_, [this](co::Coroutine *c) {
+        if (absl::Status status = ConnectToCapcom(c); !status.ok()) {
+          logger_.Log(toolbelt::LogLevel::kError,
+                      "Failed to connect to Capcom at %s: %s",
+                      capcom_addr_.ToString().c_str(),
+                      status.ToString().c_str());
+          startup_status_ = status;
+          co_scheduler_.Stop();
+          return;
+        }
+
+        // Notify listener that we are ready.
+        if (notify_fd_.Valid()) {
+          int64_t val = kReady;
+          (void)::write(notify_fd_.Fd(), &val, 8);
+        }
+
+        // Start the listener coroutine.
+        AddCoroutine(std::make_unique<co::Coroutine>(
+            co_scheduler_,
+            [this](co::Coroutine *c2) { ListenerCoroutine(listen_socket_, c2); },
+            "Listener Socket"));
+
+        // The Event Monitor coroutine takes incoming events from Capcom and
+        // forwards them to all clients.
+        AddCoroutine(std::make_unique<co::Coroutine>(
+            co_scheduler_,
+            [this](co::Coroutine *c2) { EventMonitorCoroutine(c2); },
+            "Event Monitor"));
+
+        // Add all subsystems and computes to capcom.
         for (auto & [ name, compute ] : computes_) {
           if (absl::Status status = RegisterCompute(compute, c); !status.ok()) {
             std::cerr << "Failed to register compute " << name << ": "
@@ -200,17 +224,8 @@ absl::Status FlightDirector::Run() {
         }
         // Don't need the autostart client now.
         autostart_capcom_client_.reset();
-      }));
-
-  // Run the coroutine main loop.
-  co_scheduler_.Run();
-
-  // Notify that we are stopped.
-  if (notify_fd_.Valid()) {
-    int64_t val = kStopped;
-    (void)::write(notify_fd_.Fd(), &val, 8);
-  }
-
+      },
+      "Startup"));
   return absl::OkStatus();
 }
 

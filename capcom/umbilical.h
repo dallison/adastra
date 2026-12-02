@@ -4,6 +4,7 @@
 
 #include "stagezero/client/client.h"
 #include "toolbelt/logging.h"
+#include <functional>
 #include <memory>
 
 namespace adastra::capcom {
@@ -60,15 +61,16 @@ enum class UmbilicalState {
   kConnected,
 };
 
-class Umbilical {
+// Umbilicals are owned through shared_ptrs, and a coroutine using one across a
+// wait must hold one too, so that it lives until the coroutine is done even if
+// its owner lets go.
+class Umbilical : public std::enable_shared_from_this<Umbilical> {
 public:
   Umbilical(std::string name, toolbelt::Logger &logger,
             std::shared_ptr<Compute> compute,
             std::shared_ptr<stagezero::Client> client, bool is_static = false)
       : name_(name), logger_(logger), compute_(compute), client_(client),
         is_static_(is_static) {}
-
-  ~Umbilical() { client_->Close(); }
 
   // The umbilical must be preconditioned before it can be connected.  This is
   // done to prevent races where coroutines are doing the connections.  Returns
@@ -78,11 +80,17 @@ public:
   void Fail() { state_ = UmbilicalState::kClosed; }
   void Close() {}
 
-  // Connect the umbilical.  It must have been preconditioned first.  If the
-  // last reference was given back by Disconnect while connecting, the
-  // connection is closed again and this returns OK with the umbilical closed,
-  // so callers check IsConnected().
-  absl::Status Connect(int event_mask, co::Coroutine *c);
+  // Connect the umbilical with a new client.  It must have been
+  // preconditioned first.  If the last reference was given back by Disconnect
+  // while connecting, the connection is closed again and this returns OK with
+  // the umbilical closed, so callers check IsConnected().  If given, setup is
+  // called with the new client once it has connected and the umbilical stays
+  // connecting until setup has finished.  If Init or setup fail, the umbilical
+  // stays connecting so that Connect can be retried.
+  absl::Status
+  Connect(int event_mask, co::Coroutine *c,
+          std::function<absl::Status(std::shared_ptr<stagezero::Client>)>
+              setup = nullptr);
   void Disconnect(bool dynamic_only = false);
 
   int IncStaticRefs(int inc) { return staticRefs_ += inc; }
@@ -96,9 +104,21 @@ public:
            state_ == UmbilicalState::kConnected;
   }
 
+  bool IsConnecting() const { return state_ == UmbilicalState::kConnecting; }
+
   bool IsStatic() const { return is_static_; }
 
 private:
+  // Closing the client's sockets under a coroutine waiting on them leaves it
+  // waiting on a closed fd, and the coroutine scheduler may still be polling
+  // that fd number when it is reused, so whatever coroutine waits on the new
+  // fd can stall.  So rather than closing the client, the umbilical lets go of
+  // it, and the sockets close once the last coroutine using it lets go too.
+  void DropClient() {
+    client_ = std::make_shared<stagezero::Client>();
+    state_ = UmbilicalState::kClosed;
+  }
+
   std::string name_;
   toolbelt::Logger &logger_;
 
@@ -108,16 +128,6 @@ private:
   int staticRefs_ = 0;
   int dynamicRefs_ = 0;
   bool is_static_ = false;
-
-  // A coroutine inside Connect is waiting on the client's sockets while
-  // initializing_ is set.  Closing them under it leaves it waiting on a closed
-  // fd, and the coroutine scheduler may still be polling that fd number when
-  // it is reused, so whatever coroutine waits on the new fd can stall.  So when
-  // Disconnect gives back the last reference during that time it sets
-  // close_after_init_, and Connect closes the client once the client has
-  // stopped waiting.
-  bool initializing_ = false;
-  bool close_after_init_ = false;
 };
 
 } // namespace adastra::capcom

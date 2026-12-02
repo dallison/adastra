@@ -1,0 +1,194 @@
+// Copyright 2026 David Allison
+// All Rights Reserved
+// See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
+
+// Runs StageZero, Capcom and Flight Director in one single-threaded process
+// on one coroutine scheduler, for systems that don't need them separate.  They
+// still talk to each other, and to outside clients, over their usual TCP
+// ports.
+
+#include "absl/flags/flag.h"
+#include "absl/flags/parse.h"
+#include "capcom/capcom.h"
+#include "co/coroutine.h"
+#include "early_boot/early_boot.h"
+#include "flight/flight_director.h"
+#include "stagezero/stagezero.h"
+
+#include <atomic>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <signal.h>
+
+co::CoroutineScheduler *g_scheduler;
+adastra::early_boot::EarlyBoot *g_early_boot;
+
+// Counts SIGINT and SIGTERM so that repeating one escalates the shutdown.
+static std::atomic<int> g_shutdown_signals{0};
+
+#if defined(__DAVECC_DAVEOS__)
+ABSL_FLAG(int, stagezero_port, 512, "StageZero TCP listening port");
+ABSL_FLAG(int, capcom_port, 513, "Capcom TCP listening port");
+ABSL_FLAG(int, flight_port, 514, "Flight Director TCP listening port");
+#else
+ABSL_FLAG(int, stagezero_port, 6522, "StageZero TCP listening port");
+ABSL_FLAG(int, capcom_port, 6523, "Capcom TCP listening port");
+ABSL_FLAG(int, flight_port, 6524, "Flight Director TCP listening port");
+#endif
+ABSL_FLAG(int, notify_fd, -1,
+          "Notification file descriptor.  Written with 1 once Flight Director "
+          "has connected to Capcom and 2 once everything has stopped");
+ABSL_FLAG(std::string, listen_address, "",
+          "IP Address or hostname to listen on");
+ABSL_FLAG(bool, silent, false, "Don't log messages to output");
+ABSL_FLAG(std::string, log_level, "info",
+          "Log level (verbose, debug, info, warning, error)");
+ABSL_FLAG(std::string, logdir, "/tmp",
+          "Directory to hold log files from processes");
+ABSL_FLAG(std::string, runfiles_dir, "",
+          "Root dir for runfiles (value of ${runfiles_dir})");
+ABSL_FLAG(std::string, early_boot_config, "",
+          "Text format adastra.early_boot.proto.ProcessList of processes to "
+          "launch and keep running.  See early_boot/README.md");
+ABSL_FLAG(int, early_boot_max_restart_delay_secs, 60,
+          "Longest delay before an early boot process is restarted");
+ABSL_FLAG(std::string, capcom_log_file, "", "Capcom log file");
+ABSL_FLAG(bool, test_mode, false, "Exit if any subsystem fails (no restarts)");
+ABSL_FLAG(bool, log_process_output, true,
+          "Log process output to the capcom logger (default: true)");
+ABSL_FLAG(std::string, config_root_dir, "",
+          "Root directory for Flight Director configuration");
+
+static void Signal(int sig) {
+  if (sig == SIGQUIT && g_scheduler != nullptr) {
+    g_scheduler->Show();
+  }
+  if (sig == SIGINT || sig == SIGTERM) {
+    // The first signal lets early boot stop its processes before we stop.
+    // The second stops straight away, and the third kills us.
+    int count = ++g_shutdown_signals;
+    if (count == 1 && g_early_boot != nullptr) {
+      g_early_boot->ShutdownTrigger().Trigger();
+      return;
+    }
+    if (count <= 2) {
+      if (g_scheduler != nullptr) {
+        g_scheduler->Stop();
+      }
+      return;
+    }
+  } else if (g_scheduler != nullptr) {
+    g_scheduler->Stop();
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static toolbelt::InetAddress ListenAddress(const std::string &addr, int port) {
+  return addr.empty() ? toolbelt::InetAddress::AnyAddress(port)
+                      : toolbelt::InetAddress(addr, port);
+}
+
+// The address to connect to a server listening on ListenAddress(addr, port).
+static toolbelt::InetAddress ConnectAddress(const std::string &addr,
+                                            int port) {
+  return addr.empty() ? toolbelt::InetAddress("127.0.0.1", port)
+                      : toolbelt::InetAddress(addr, port);
+}
+
+int main(int argc, char **argv) {
+  absl::ParseCommandLine(argc, argv);
+
+  std::string root_dir = absl::GetFlag(FLAGS_config_root_dir);
+  if (root_dir.empty()) {
+    std::cerr << "Please provide --config_root_dir flag\n";
+    exit(1);
+  }
+  if (!std::filesystem::exists(root_dir)) {
+    std::cerr << "--config_root_dir directory not found\n";
+    exit(1);
+  }
+
+  signal(SIGINT, Signal);
+  signal(SIGTERM, Signal);
+  signal(SIGHUP, Signal);
+  signal(SIGQUIT, Signal);
+  signal(SIGPIPE, SIG_IGN);
+
+  co::CoroutineScheduler scheduler;
+  g_scheduler = &scheduler;
+
+  std::string listen_addr = absl::GetFlag(FLAGS_listen_address);
+  int stagezero_port = absl::GetFlag(FLAGS_stagezero_port);
+  int capcom_port = absl::GetFlag(FLAGS_capcom_port);
+  bool log_to_output = !absl::GetFlag(FLAGS_silent);
+  std::string log_level = absl::GetFlag(FLAGS_log_level);
+
+  // Only Flight Director gets the notify fd as it is the last to be ready,
+  // and it is shut down last.
+  auto stagezero = std::make_unique<adastra::stagezero::StageZero>(
+      scheduler, ListenAddress(listen_addr, stagezero_port), log_to_output,
+      absl::GetFlag(FLAGS_logdir), log_level, absl::GetFlag(FLAGS_runfiles_dir));
+
+  auto capcom = std::make_unique<adastra::capcom::Capcom>(
+      scheduler, ListenAddress(listen_addr, capcom_port), log_to_output,
+      stagezero_port, absl::GetFlag(FLAGS_capcom_log_file), log_level,
+      absl::GetFlag(FLAGS_test_mode), /*notify_fd=*/-1,
+      absl::GetFlag(FLAGS_log_process_output));
+
+  auto flight = std::make_unique<adastra::flight::FlightDirector>(
+      scheduler, ListenAddress(listen_addr, absl::GetFlag(FLAGS_flight_port)),
+      ConnectAddress(listen_addr, capcom_port), root_dir, log_level,
+      log_to_output, absl::GetFlag(FLAGS_notify_fd));
+
+  scheduler.SetCompletionCallback([&](co::Coroutine *c) {
+    stagezero->CoroutineFinished(c);
+    capcom->CoroutineFinished(c);
+    flight->CoroutineFinished(c);
+  });
+
+  if (absl::Status status = stagezero->Start(); !status.ok()) {
+    std::cerr << "Failed to start StageZero: " << status.ToString()
+              << std::endl;
+    exit(1);
+  }
+  if (absl::Status status = capcom->Start(); !status.ok()) {
+    std::cerr << "Failed to start Capcom: " << status.ToString() << std::endl;
+    exit(1);
+  }
+  if (absl::Status status = flight->Start(); !status.ok()) {
+    std::cerr << "Failed to start Flight Director: " << status.ToString()
+              << std::endl;
+    exit(1);
+  }
+
+  std::unique_ptr<adastra::early_boot::EarlyBoot> early_boot;
+  if (std::string config = absl::GetFlag(FLAGS_early_boot_config);
+      !config.empty()) {
+    early_boot = std::make_unique<adastra::early_boot::EarlyBoot>(
+        scheduler, ConnectAddress(listen_addr, stagezero_port), config,
+        "early_boot", log_level,
+        absl::GetFlag(FLAGS_early_boot_max_restart_delay_secs),
+        [] { g_scheduler->Stop(); });
+    if (absl::Status status = early_boot->Start(); !status.ok()) {
+      std::cerr << "Failed to start early boot: " << status.ToString()
+                << std::endl;
+      exit(1);
+    }
+    g_early_boot = early_boot.get();
+  }
+
+  scheduler.Run();
+
+  capcom->Shutdown();
+  stagezero->Shutdown();
+  flight->Shutdown();
+
+  if (const absl::Status &status = flight->StartupStatus(); !status.ok()) {
+    std::cerr << "Failed to run Flight Director: " << status.ToString()
+              << std::endl;
+    exit(1);
+  }
+}
