@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 // A virtual process module that prints the credentials it runs with.
 

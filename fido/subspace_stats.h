@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #pragma once
 
 #include "client/client.h"

@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #pragma once
 #include "absl/types/span.h"
 #include "client/client.h"

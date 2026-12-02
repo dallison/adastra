@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #include "absl/debugging/failure_signal_handler.h"
 #include "absl/debugging/symbolize.h"
 #include "stagezero/parameters/parameters.h"

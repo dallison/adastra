@@ -1,5 +1,6 @@
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #include "capcom/capcom.h"
 #include "capcom/subsystem.h"

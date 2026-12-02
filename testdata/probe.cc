@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 // Reports what this process inherited from its launcher.  Prints one line:
 //   <num sockets> <num eventfds> <1 if SIGPIPE is ignored, else 0>

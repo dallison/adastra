@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #include "capcom/capcom.h"
 
 namespace adastra::capcom {

@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #include "stagezero/command/s0.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"

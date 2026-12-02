@@ -1,3 +1,5 @@
+// Portions of this file are contributed by General Motors.
+
 #include "stagezero/cgroup.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
