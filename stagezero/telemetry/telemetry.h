@@ -10,6 +10,7 @@
 #include "proto/telemetry.pb.h"
 #include "toolbelt/sockets.h"
 #include "toolbelt/triggerfd.h"
+#include <atomic>
 #include <chrono>
 #include <poll.h>
 
@@ -187,8 +188,11 @@ public:
 
   // Ask the telemetry system to shutdown.  This will cause all our
   // coroutines to stop and, if we are in our own scheduler, the Run() method to
-  // return.
-  void Shutdown() { shutdown_fd_.Trigger(); }
+  // return.  Safe to call from a thread other than the scheduler's.
+  void Shutdown() {
+    running_ = false;
+    shutdown_fd_.Trigger();
+  }
 
   // Add a telemetry module to the system.
   void AddModule(std::shared_ptr<TelemetryModule> module) {
@@ -241,7 +245,7 @@ private:
   toolbelt::FileDescriptor read_fd_;
   toolbelt::FileDescriptor write_fd_;
   toolbelt::TriggerFd shutdown_fd_;
-  bool running_ = false;
+  std::atomic<bool> running_ = false;
   absl::flat_hash_map<std::string, std::shared_ptr<TelemetryModule>> modules_;
 };
 

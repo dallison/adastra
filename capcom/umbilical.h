@@ -77,6 +77,11 @@ public:
 
   void Fail() { state_ = UmbilicalState::kClosed; }
   void Close() {}
+
+  // Connect the umbilical.  It must have been preconditioned first.  If the
+  // last reference was given back by Disconnect while connecting, the
+  // connection is closed again and this returns OK with the umbilical closed,
+  // so callers check IsConnected().
   absl::Status Connect(int event_mask, co::Coroutine *c);
   void Disconnect(bool dynamic_only = false);
 
@@ -103,6 +108,16 @@ private:
   int staticRefs_ = 0;
   int dynamicRefs_ = 0;
   bool is_static_ = false;
+
+  // A coroutine inside Connect is waiting on the client's sockets while
+  // initializing_ is set.  Closing them under it leaves it waiting on a closed
+  // fd, and the coroutine scheduler may still be polling that fd number when
+  // it is reused, so whatever coroutine waits on the new fd can stall.  So when
+  // Disconnect gives back the last reference during that time it sets
+  // close_after_init_, and Connect closes the client once the client has
+  // stopped waiting.
+  bool initializing_ = false;
+  bool close_after_init_ = false;
 };
 
 } // namespace adastra::capcom

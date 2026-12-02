@@ -69,7 +69,7 @@ void Subsystem::RunSubsystemInState(
       fds.push_back(umbilical.GetClient()->GetEventFd().Fd());
     }
     fds.push_back(subsystem->interrupt_.GetPollFd().Fd());
-    fds.push_back(subsystem->message_pipe_.ReadFd().Fd());
+    fds.push_back(subsystem->message_ready_.GetPollFd().Fd());
     auto start = std::chrono::system_clock::now();
     int fd = time_remaining > 0s ? c->Wait(fds, POLLIN, time_remaining.count())
                                  : c->Wait(fds, POLLIN);
@@ -88,7 +88,7 @@ void Subsystem::RunSubsystemInState(
     }
     EventSource event_source = EventSource::kUnknown;
     std::shared_ptr<stagezero::Client> found_client;
-    if (fd == subsystem->message_pipe_.ReadFd().Fd()) {
+    if (fd == subsystem->message_ready_.GetPollFd().Fd()) {
       event_source = EventSource::kMessage;
     } else {
       // Find the umbilical client associated with the fd.  There will be about
@@ -232,6 +232,7 @@ void Subsystem::Offline(uint32_t client_id, co::Coroutine *c) {
             subsystem->capcom_.Log(subsystem->Name(),
                                    toolbelt::LogLevel::kError, "%s",
                                    msg.status().ToString().c_str());
+            return StateTransition::kStay;
           }
           auto message = *msg;
           switch (message->code) {
@@ -385,6 +386,7 @@ void Subsystem::Connecting(uint32_t client_id, co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError, "%s",
                                        msg.status().ToString().c_str());
+                return StateTransition::kStay;
               }
               auto message = *msg;
               switch (message->code) {
@@ -521,6 +523,7 @@ void Subsystem::StartingChildren(uint32_t client_id, co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError, "%s",
                                        msg.status().ToString().c_str());
+                return StateTransition::kStay;
               }
               auto message = *msg;
               switch (message->code) {
@@ -547,9 +550,12 @@ void Subsystem::StartingChildren(uint32_t client_id, co::Coroutine *c) {
                 if (message->state.oper == OperState::kOnline) {
                   child_notified[message->sender] = true;
                 } else if (subsystem->admin_state_ == AdminState::kOffline &&
-                           message->state.oper == OperState::kOffline) {
-                  // We are admin offline and a child has gone offline.  We
-                  // consider this a final notification from the child.
+                           (message->state.oper == OperState::kOffline ||
+                            message->state.oper == OperState::kBroken)) {
+                  // This subsystem is already going offline, so offline and
+                  // broken are both final notifications from the child.
+                  // Moving this subsystem to broken would leave it there
+                  // because its offline command was already handled.
                   child_notified[message->sender] = true;
                 } else if (message->state.oper == OperState::kBroken) {
                   // We are broken if any child is broken.
@@ -745,6 +751,7 @@ void Subsystem::StartingProcesses(uint32_t client_id, co::Coroutine *c) {
                    subsystem->capcom_.Log(subsystem->Name(),
                                           toolbelt::LogLevel::kError, "%s",
                                           msg.status().ToString().c_str());
+                   return StateTransition::kStay;
                  }
                  auto message = *msg;
                  switch (message->code) {
@@ -928,6 +935,7 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError, "%s",
                                        msg.status().ToString().c_str());
+                return StateTransition::kStay;
               }
               auto message = *msg;
               switch (message->code) {
@@ -1130,6 +1138,7 @@ void Subsystem::StoppingProcesses(uint32_t client_id, co::Coroutine *c) {
             subsystem->capcom_.Log(subsystem->Name(),
                                    toolbelt::LogLevel::kError, "%s",
                                    msg.status().ToString().c_str());
+            return StateTransition::kStay;
           }
           auto message = *msg;
           switch (message->code) {
@@ -1270,6 +1279,7 @@ void Subsystem::StoppingChildren(uint32_t client_id, co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError, "%s",
                                        msg.status().ToString().c_str());
+                return StateTransition::kStay;
               }
               auto message = *msg;
               switch (message->code) {
@@ -1455,6 +1465,7 @@ void Subsystem::WaitForRestart(co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError, "%s",
                                        msg.status().ToString().c_str());
+                return StateTransition::kStay;
               }
               auto message = *msg;
               switch (message->code) {
@@ -1811,6 +1822,7 @@ void Subsystem::Restarting(uint32_t client_id, co::Coroutine *c) {
                    subsystem->capcom_.Log(subsystem->Name(),
                                           toolbelt::LogLevel::kError, "%s",
                                           msg.status().ToString().c_str());
+                   return StateTransition::kStay;
                  }
                  auto message = *msg;
                  switch (message->code) {
@@ -1979,6 +1991,7 @@ void Subsystem::RestartingProcesses(uint32_t client_id, co::Coroutine *c) {
                    subsystem->capcom_.Log(subsystem->Name(),
                                           toolbelt::LogLevel::kError, "%s",
                                           msg.status().ToString().c_str());
+                   return StateTransition::kStay;
                  }
                  auto message = *msg;
                  switch (message->code) {
@@ -2067,8 +2080,21 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
                    subsystem->DisconnectProcessesForCompute(
                        event->disconnect().compute());
                    break;
-                 case adastra::stagezero::control::Event::kStart:
+                 case adastra::stagezero::control::Event::kStart: {
+                   // A sibling can crash and break the subsystem while this
+                   // process is still starting.  It keeps running, so report
+                   // it as running instead of leaving it stuck in the
+                   // starting state.
+                   std::shared_ptr<Process> proc =
+                       subsystem->FindProcess(event->start().process_id());
+                   if (proc != nullptr && proc->IsAlive() &&
+                       !proc->IsRunning()) {
+                     proc->SetRunning();
+                     subsystem->capcom_.SendSubsystemStatusEvent(
+                         subsystem.get());
+                   }
                    break;
+                 }
                  case adastra::stagezero::control::Event::kStop:
                    break;
 
@@ -2108,6 +2134,7 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
                    subsystem->capcom_.Log(subsystem->Name(),
                                           toolbelt::LogLevel::kError, "%s",
                                           msg.status().ToString().c_str());
+                   return StateTransition::kStay;
                  }
                  auto message = *msg;
                  switch (message->code) {
@@ -2122,9 +2149,18 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
                      subsystem->EnterState(OperState::kStartingChildren,
                                            client_id);
                    } else {
-                     // Stop all children.
                      subsystem->active_clients_.Clear(client_id);
                      subsystem->admin_state_ = AdminState::kOffline;
+                     if (subsystem->AnyProcessAlive()) {
+                       // A process can outlive the break, for example one
+                       // that was still starting when a sibling crashed.
+                       // Stopping processes stops the children once our
+                       // processes have stopped.
+                       subsystem->EnterState(OperState::kStoppingProcesses,
+                                             message->client_id);
+                       return StateTransition::kLeave;
+                     }
+                     // Stop all children.
                      subsystem->EnterState(OperState::kStoppingChildren,
                                            client_id);
                    }

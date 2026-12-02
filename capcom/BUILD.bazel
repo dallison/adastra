@@ -31,6 +31,7 @@ cc_library(
         "//stagezero/client",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/container:node_hash_map",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
@@ -87,5 +88,19 @@ cc_test(
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest",
         "@coroutines//:co",
+    ],
+)
+
+cc_test(
+    name = "umbilical_test",
+    size = "small",
+    srcs = ["umbilical_test.cc"],
+    deps = [
+        ":capcom_lib",
+        "//stagezero/client",
+        "@com_google_absl//absl/status",
+        "@com_google_googletest//:gtest_main",
+        "@coroutines//:co",
+        "@toolbelt//toolbelt",
     ],
 )

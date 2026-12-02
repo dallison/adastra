@@ -153,6 +153,12 @@ absl::Status Capcom::ConnectUmbilical(const std::string &compute,
     umbilical->Fail();
     return status;
   }
+  if (!umbilical->IsConnected()) {
+    return absl::InternalError(
+        absl::StrFormat("Umbilical to compute %s was disconnected while "
+                        "connecting",
+                        compute));
+  }
 
   // NOTE: We do not allow the coroutine to context switch while sending the
   // data to stagezero as other subsystems that are connected to the same

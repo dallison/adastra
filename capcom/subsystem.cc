@@ -16,9 +16,9 @@ Subsystem::Subsystem(std::string name, Capcom &capcom,
     : name_(std::move(name)), capcom_(capcom), vars_(std::move(vars)),
       streams_(std::move(streams)), max_restarts_(max_restarts),
       critical_(critical), restart_policy_(restart_policy) {
-  // Build the message pipe.
-  if (absl::Status status = BuildMessagePipe(); !status.ok()) {
-    capcom_.Log(Name(), toolbelt::LogLevel::kError, "%s",
+  if (absl::Status status = message_ready_.Open(); !status.ok()) {
+    capcom_.Log(Name(), toolbelt::LogLevel::kError,
+                "Failed to open message triggerfd: %s",
                 status.ToString().c_str());
   }
   // Open the interrupt trigger.
@@ -70,6 +70,10 @@ void Subsystem::ConnectUmbilical(const std::string &compute) {
                                    compute.c_str(), status.ToString().c_str());
             c->Sleep(1);
             continue;
+          }
+          if (!umbilical->IsConnected()) {
+            // Disconnected while connecting; nobody needs it any more.
+            return;
           }
 
           subsystem->Wakeup();
@@ -234,23 +238,15 @@ absl::Status Subsystem::Remove(bool recursive) {
   return absl::OkStatus();
 }
 
-absl::Status Subsystem::BuildMessagePipe() {
-  absl::StatusOr<toolbelt::SharedPtrPipe<Message>> p =
-      toolbelt::SharedPtrPipe<Message>::Create();
-  if (!p.ok()) {
-    return p.status();
-  }
-  message_pipe_ = std::move(*p);
-  return absl::OkStatus();
-}
-
 absl::Status Subsystem::SendMessage(std::shared_ptr<Message> message) {
-  absl::Status status = message_pipe_.Write(message);
-  if (!status.ok()) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to send message to subsystem %s: %s", name_,
-                        status.ToString()));
+  if (!message_ready_.GetPollFd().Valid()) {
+    return absl::InternalError(absl::StrFormat(
+        "Failed to send message to subsystem %s: no message trigger", name_));
   }
+  if (message_queue_.empty()) {
+    message_ready_.Trigger();
+  }
+  message_queue_.push_back(std::move(message));
   return absl::OkStatus();
 }
 
@@ -316,13 +312,17 @@ void Subsystem::SendToChildren(AdminState state, uint32_t client_id) {
 }
 
 absl::StatusOr<std::shared_ptr<Message>> Subsystem::ReadMessage() {
-  auto msg_or_status = message_pipe_.Read();
-  if (!msg_or_status.ok()) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to read message in subsystem %s: %s", name_,
-                        msg_or_status.status().ToString()));
+  if (message_queue_.empty()) {
+    message_ready_.Clear();
+    return absl::InternalError(absl::StrFormat(
+        "Failed to read message in subsystem %s: no message", name_));
   }
-  return *msg_or_status;
+  std::shared_ptr<Message> message = std::move(message_queue_.front());
+  message_queue_.pop_front();
+  if (message_queue_.empty()) {
+    message_ready_.Clear();
+  }
+  return message;
 }
 
 absl::Status Subsystem::LaunchProcesses(co::Coroutine *c) {

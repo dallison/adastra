@@ -6,12 +6,14 @@
 #pragma once
 
 #include <chrono>
+#include <deque>
 #include <list>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/node_hash_map.h"
 #include "capcom/bitset.h"
 #include "capcom/umbilical.h"
 #include "common/alarm.h"
@@ -418,7 +420,6 @@ private:
                             co::Coroutine *)>
       state_funcs_[];
 
-  absl::Status BuildMessagePipe();
   absl::StatusOr<std::shared_ptr<Message>> ReadMessage();
 
   // TODO: remove parent function.
@@ -456,6 +457,15 @@ private:
       }
     }
     return true;
+  }
+
+  bool AnyProcessAlive() const {
+    for (auto &p : processes_) {
+      if (p->IsAlive()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool AllProcessesStopped(
@@ -563,10 +573,13 @@ private:
 
   toolbelt::TriggerFd interrupt_;
 
-  // The command pipe is a pipe connected to this subsystem.
-  // Commands are send to the write end and we
-  // receive them through the read end.
-  toolbelt::SharedPtrPipe<Message> message_pipe_;
+  // Messages sent to this subsystem.  message_ready_ is triggered while the
+  // queue is non-empty so the state coroutine can poll for it.  The queue is
+  // unbounded on purpose: parents send admin commands to children while
+  // children report oper states to parents, so any bounded channel that
+  // makes the sender wait can leave both subsystems waiting forever.
+  std::deque<std::shared_ptr<Message>> message_queue_;
+  toolbelt::TriggerFd message_ready_;
 
   std::vector<std::shared_ptr<Process>> processes_;
   absl::flat_hash_map<std::string, std::shared_ptr<Process>> process_map_;
@@ -597,7 +610,7 @@ private:
   // needs.  It will connect these to stagezero when it needs to start
   // a process on that compute.  Subsystems can't share umbilicals as
   // they each read events in their state machines.
-  absl::flat_hash_map<std::string, Umbilical> umbilicals_;
+  absl::node_hash_map<std::string, Umbilical> umbilicals_;
 
   bool interactive_ = false;
   toolbelt::FileDescriptor interactive_output_;
