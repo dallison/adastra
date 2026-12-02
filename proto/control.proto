@@ -287,16 +287,16 @@ message SpawnRequest {
       14; // Index of parameters write fd (into fds)
   optional int32 parameters_events_fd_index =
       15; // Index of parameters write fd (into fds)
-  optional int32 telemetry_read_fd_index =
-      16; // Index of telemetry read fd (into fds)
-  optional int32 telemetry_write_fd_index =
-      17; // Index of telemetry write fd (into fds)
+  reserved 16, 17;
+  reserved "telemetry_read_fd_index", "telemetry_write_fd_index";
 
   repeated int32 cpus = 18;                        // CPUs to bind to.
   config.KernelSchedulerPolicy kernel_scheduler_policy = 19;
   config.CapabilitySet capabilities = 20;          // Capabilities to set.
 
   string cgroup_root_dir = 21;
+
+  optional int32 telemetry_fd_index = 22; // Index of telemetry socket (into fds)
 }
 
 message SpawnResponse {

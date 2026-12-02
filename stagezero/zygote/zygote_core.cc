@@ -7,6 +7,7 @@
 #include "common/namespace.h"
 #include "common/capability.h"
 #include "stagezero/cgroup.h"
+#include "stagezero/telemetry/telemetry_fd.h"
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/numbers.h"
@@ -613,26 +614,14 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
       setenv("STAGEZERO_PARAMETERS_FDS", parameters_fds_str.c_str(), 1);
     }
 
-    unsetenv("STAGEZERO_TELEMETRY_FDS");
-    int telemetry_read_fd = -1, telemetry_write_fd = -1;
-    if (req.has_telemetry_read_fd_index()) {
-      toolbelt::FileDescriptor &telemetry_fd =
-          fds[req.telemetry_read_fd_index()];
-      telemetry_read_fd = telemetry_fd.Fd();
+    unsetenv(::stagezero::kTelemetryFdEnvVar);
+    if (req.has_telemetry_fd_index()) {
+      toolbelt::FileDescriptor &telemetry_fd = fds[req.telemetry_fd_index()];
       fds_to_keep_open.insert(telemetry_fd.Fd());
-    }
-    if (req.has_telemetry_write_fd_index()) {
-      toolbelt::FileDescriptor &telemetry_fd =
-          fds[req.telemetry_write_fd_index()];
-      telemetry_write_fd = telemetry_fd.Fd();
-      fds_to_keep_open.insert(telemetry_fd.Fd());
-    }
-    if (telemetry_read_fd != -1 && telemetry_write_fd != -1) {
-      std::string telemetry_fds_str =
-          absl::StrFormat("%d:%d", telemetry_read_fd, telemetry_write_fd);
-      local_symbols->AddSymbol("STAGEZERO_TELEMETRY_FDS", telemetry_fds_str,
-                               true);
-      setenv("STAGEZERO_TELEMETRY_FDS", telemetry_fds_str.c_str(), 1);
+      std::string telemetry_fd_str = absl::StrFormat("%d", telemetry_fd.Fd());
+      local_symbols->AddSymbol(::stagezero::kTelemetryFdEnvVar,
+                               telemetry_fd_str, true);
+      setenv(::stagezero::kTelemetryFdEnvVar, telemetry_fd_str.c_str(), 1);
     }
 
     for (auto &stream : req.streams()) {
@@ -745,11 +734,8 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
   if (req.has_parameters_events_fd_index()) {
     fds[req.parameters_events_fd_index()].Reset();
   }
-  if (req.has_telemetry_read_fd_index()) {
-    fds[req.telemetry_read_fd_index()].Reset();
-  }
-  if (req.has_telemetry_write_fd_index()) {
-    fds[req.telemetry_write_fd_index()].Reset();
+  if (req.has_telemetry_fd_index()) {
+    fds[req.telemetry_fd_index()].Reset();
   }
   resp->set_pid(pid);
   fds.clear();

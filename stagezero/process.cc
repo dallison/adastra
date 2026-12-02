@@ -10,6 +10,8 @@
 #include "common/stream.h"
 #include "stagezero/cgroup.h"
 #include "stagezero/client_handler.h"
+#include "stagezero/telemetry/telemetry_common.h"
+#include "stagezero/telemetry/telemetry_fd.h"
 #include "toolbelt/hexdump.h"
 #include "toolbelt/pipe.h"
 
@@ -227,11 +229,9 @@ Process::FindParametersStream(bool read) const {
   return nullptr;
 }
 
-const std::shared_ptr<StreamInfo>
-Process::FindTelemetryStream(bool read) const {
+const std::shared_ptr<StreamInfo> Process::FindTelemetryStream() const {
   for (auto &stream : streams_) {
-    if (stream->disposition == (read ? proto::StreamControl::TELEMETRY_READ
-                                     : proto::StreamControl::TELEMETRY_WRITE)) {
+    if (stream->disposition == proto::StreamControl::TELEMETRY) {
       return stream;
     }
   }
@@ -487,8 +487,7 @@ static bool IsChannelStream(proto::StreamControl::Disposition disposition) {
   case proto::StreamControl::PARAMETERS_READ:
   case proto::StreamControl::PARAMETERS_WRITE:
   case proto::StreamControl::PARAMETERS_EVENTS:
-  case proto::StreamControl::TELEMETRY_READ:
-  case proto::StreamControl::TELEMETRY_WRITE:
+  case proto::StreamControl::TELEMETRY:
     return true;
   default:
     return false;
@@ -581,29 +580,23 @@ absl::Status Process::BuildStreams(
     streams_.push_back(estream);
   }
 
-  // Open telemetry streams.  These are from the point of view of the process.
+  // The telemetry socket carries commands to the process and statuses from
+  // it.  StageZero's end is held as the stream's read end and the process's
+  // end as its write end, so the process keeps the write end as it does for
+  // other output streams.
   if (telemetry) {
-    auto rstream = std::make_shared<StreamInfo>();
-    rstream->disposition = proto::StreamControl::TELEMETRY_READ;
-    rstream->direction = proto::StreamControl::INPUT;
-    absl::StatusOr<toolbelt::Pipe> rpipe = MakeFileDescriptors(false, nullptr);
-    if (!rpipe.ok()) {
-      return rpipe.status();
+    absl::StatusOr<::stagezero::TelemetrySocketPair> sockets =
+        ::stagezero::CreateTelemetrySocketPair();
+    if (!sockets.ok()) {
+      return sockets.status();
     }
-    rstream->fd = rpipe->ReadFd().Fd();
-    rstream->pipe = std::move(*rpipe);
-    streams_.push_back(rstream);
-
-    auto wstream = std::make_shared<StreamInfo>();
-    wstream->disposition = proto::StreamControl::TELEMETRY_WRITE;
-    wstream->direction = proto::StreamControl::OUTPUT;
-    absl::StatusOr<toolbelt::Pipe> wpipe = MakeFileDescriptors(false, nullptr);
-    if (!wpipe.ok()) {
-      return wpipe.status();
-    }
-    wstream->fd = wpipe->WriteFd().Fd();
-    wstream->pipe = std::move(*wpipe);
-    streams_.push_back(wstream);
+    auto stream = std::make_shared<StreamInfo>();
+    stream->disposition = proto::StreamControl::TELEMETRY;
+    stream->direction = proto::StreamControl::OUTPUT;
+    stream->fd = sockets->process_end.Fd();
+    stream->pipe.ReadFd() = std::move(sockets->stagezero_end);
+    stream->pipe.WriteFd() = std::move(sockets->process_end);
+    streams_.push_back(stream);
   }
 
   if (interactive_) {
@@ -874,50 +867,43 @@ void Process::RunParameterServer() {
 }
 
 void Process::RunTelemetryServer() {
-  std::shared_ptr<StreamInfo> tele_write_stream = FindTelemetryStream(false);
-  assert(tele_write_stream != nullptr);
+  std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+  assert(tele_stream != nullptr);
 
   client_->AddCoroutine(std::make_unique<co::Coroutine>(
-      scheduler_, [proc = shared_from_this(), tele_write_stream,
+      scheduler_, [proc = shared_from_this(), tele_stream,
                    client = client_](co::Coroutine *c) {
-        toolbelt::FileDescriptor &rfd = tele_write_stream->pipe.ReadFd();
-        while (rfd.Valid()) {
-          adastra::proto::telemetry::Status status;
-          {
-            uint32_t len;
-            int wait_fd = c->Wait(rfd.Fd(), POLLIN);
-            if (wait_fd != rfd.Fd()) {
-              return;
-            }
-            ssize_t n = ::read(rfd.Fd(), &len, sizeof(len));
-            if (n <= 0) {
-              return;
-            }
-            std::vector<char> buffer(len);
-            char *buf = buffer.data();
-            size_t remaining = len;
-            while (remaining > 0) {
-              int wait_fd = c->Wait(rfd.Fd(), POLLIN);
-              if (wait_fd != rfd.Fd()) {
-                return;
-              }
-              ssize_t n = ::read(rfd.Fd(), buf, remaining);
-              if (n <= 0) {
-                return;
-              }
-              remaining -= n;
-              buf += n;
-            }
-
-            if (!status.ParseFromArray(buffer.data(), buffer.size())) {
-              client->Log(proc->Name(), toolbelt::LogLevel::kError,
-                          "Failed to parse telemetry status message");
-              break;
-            }
-
-            proc->GetStageZero().HandleTelemetryServerStatus(proc, status,
-                                                             client, c);
+        toolbelt::FileDescriptor &fd = tele_stream->pipe.ReadFd();
+        ::stagezero::TelemetryReceiveBuffer buffer;
+        while (fd.Valid()) {
+          int wait_fd = c->Wait(fd.Fd(), POLLIN);
+          if (wait_fd != fd.Fd()) {
+            return;
           }
+          absl::StatusOr<::stagezero::TelemetryReceiveResult> received =
+              ::stagezero::ReceiveTelemetryPacket(fd.Fd(), buffer);
+          if (!received.ok()) {
+            client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                        "Stopped reading telemetry: %s",
+                        received.status().ToString().c_str());
+            return;
+          }
+          if (received->state ==
+              ::stagezero::TelemetryReceiveState::kWouldBlock) {
+            continue;
+          }
+          if (received->state == ::stagezero::TelemetryReceiveState::kClosed) {
+            return;
+          }
+          adastra::proto::telemetry::Status status;
+          if (!status.ParseFromArray(received->packet.data(),
+                                     int(received->packet.size()))) {
+            client->Log(proc->Name(), toolbelt::LogLevel::kError,
+                        "Failed to parse telemetry status message");
+            return;
+          }
+          proc->GetStageZero().HandleTelemetryServerStatus(proc, status, client,
+                                                           c);
         }
       }));
 }
@@ -1224,15 +1210,12 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
                         parameters_event_read_fd_.Fd()));
 
     if (UseTelemetry()) {
-      // Tell the process what the telemetry stream is.
-      std::shared_ptr<StreamInfo> tele_read_stream = FindTelemetryStream(true);
-      std::shared_ptr<StreamInfo> tele_write_stream =
-          FindTelemetryStream(false);
-      assert(tele_read_stream != nullptr);
-      assert(tele_write_stream != nullptr);
-      env_strings.push_back(absl::StrFormat(
-          "STAGEZERO_TELEMETRY_FDS=%d:%d", tele_read_stream->pipe.ReadFd().Fd(),
-          tele_write_stream->pipe.WriteFd().Fd()));
+      // Tell the process what the telemetry socket is.
+      std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+      assert(tele_stream != nullptr);
+      env_strings.push_back(absl::StrFormat("%s=%d",
+                                            ::stagezero::kTelemetryFdEnvVar,
+                                            tele_stream->pipe.WriteFd().Fd()));
     }
 
     absl::flat_hash_map<std::string, Symbol *> env_vars =
@@ -1566,38 +1549,14 @@ Process::SendTelemetryCommand(const adastra::proto::telemetry::Command &command,
                  "Telemetry is not enabled for process %s", Name().c_str());
     return absl::OkStatus();
   }
-  // We write to the telemetry read stream since that process is reading from
-  // it.
-  std::shared_ptr<StreamInfo> tele_read_stream = FindTelemetryStream(true);
-  assert(tele_read_stream != nullptr);
-
-  toolbelt::FileDescriptor &wfd = tele_read_stream->pipe.WriteFd();
-
-  uint64_t len = command.ByteSizeLong();
-  std::vector<char> cmd_buffer(len + sizeof(uint32_t));
-  char *cmdbuf = cmd_buffer.data() + 4;
-  if (!command.SerializeToArray(cmdbuf, uint32_t(len))) {
-    return absl::InternalError("Failed to serialize telemetry command");
+  std::shared_ptr<StreamInfo> tele_stream = FindTelemetryStream();
+  assert(tele_stream != nullptr);
+  toolbelt::FileDescriptor &fd = tele_stream->pipe.ReadFd();
+  if (!fd.Valid()) {
+    return absl::InternalError(absl::StrFormat(
+        "Telemetry socket for process %s is closed", Name()));
   }
-  // Copy length into buffer.
-  memcpy(cmd_buffer.data(), &len, sizeof(uint32_t));
-
-  // Write to pipe in a loop.
-  char *buf = cmd_buffer.data();
-  size_t remaining = len + sizeof(uint32_t);
-  while (remaining > 0) {
-    int wait_fd = c->Wait(wfd.Fd(), POLLOUT);
-    if (wait_fd != wfd.Fd()) {
-      break;
-    }
-    ssize_t n = ::write(wfd.Fd(), buf, remaining);
-    if (n <= 0) {
-      return absl::InternalError("Failed to write telemetry command");
-    }
-    remaining -= n;
-    buf += n;
-  }
-  return absl::OkStatus();
+  return ::stagezero::SendTelemetryMessage(command, fd.Fd(), c);
 }
 
 absl::Status Process::SendTelemetryShutdown(int exit_code, int timeout_secs,
@@ -2129,13 +2088,9 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
       fds.push_back(stream->pipe.ReadFd());
       spawn.set_parameters_events_fd_index(fd_index++);
       break;
-    case proto::StreamControl::TELEMETRY_READ:
-      fds.push_back(stream->pipe.ReadFd());
-      spawn.set_telemetry_read_fd_index(fd_index++);
-      break;
-    case proto::StreamControl::TELEMETRY_WRITE:
+    case proto::StreamControl::TELEMETRY:
       fds.push_back(stream->pipe.WriteFd());
-      spawn.set_telemetry_write_fd_index(fd_index++);
+      spawn.set_telemetry_fd_index(fd_index++);
       break;
     default:
       if (stream->disposition != proto::StreamControl::STAGEZERO) {

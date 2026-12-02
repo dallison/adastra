@@ -112,7 +112,7 @@ public:
 
   const std::shared_ptr<StreamInfo> FindNotifyStream() const;
   const std::shared_ptr<StreamInfo> FindParametersStream(bool read) const;
-  const std::shared_ptr<StreamInfo> FindTelemetryStream(bool read) const;
+  const std::shared_ptr<StreamInfo> FindTelemetryStream() const;
 
   const std::vector<std::shared_ptr<StreamInfo>> &GetStreams() const {
     return streams_;

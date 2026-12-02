@@ -24,6 +24,8 @@ cc_library(
         "//proto:log_cc_proto",
         "//proto:telemetry_cc_proto",
         "//stagezero/telemetry",
+        "//stagezero/telemetry:telemetry_common",
+        "//stagezero/telemetry:telemetry_fd",
         "//stagezero/zygote:zygote_core",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
