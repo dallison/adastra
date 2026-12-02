@@ -156,6 +156,10 @@ absl::Status TCPClient<Request, Response, Event>::SendRequestReceiveResponse(
   }
 
   CoroutineLock lock(command_mutex_, c);
+  if (!lock.Owns()) {
+    return absl::UnavailableError(
+        "Another request is in progress on this connection");
+  }
   absl::StatusOr<ssize_t> n = command_socket_.SendMessage(sendbuf, reqlen, c);
   if (!n.ok()) {
     command_socket_.Close();
