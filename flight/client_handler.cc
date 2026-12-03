@@ -191,7 +191,7 @@ void ClientHandler::HandleInput(const proto::InputRequest &req,
     return;
   }
   if (absl::Status status = flight_.capcom_client_.SendInput(
-          req.subsystem(), proc->name, req.fd(), req.data());
+          req.subsystem(), proc->name, req.fd(), req.data(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -213,7 +213,8 @@ void ClientHandler::HandleCloseFd(const proto::CloseFdRequest &req,
     return;
   }
   if (absl::Status status =
-          flight_.capcom_client_.CloseFd(req.subsystem(), proc->name, req.fd());
+          flight_.capcom_client_.CloseFd(req.subsystem(), proc->name, req.fd(),
+                                         c);
       !status.ok()) {
     response->set_error(status.ToString());
   }

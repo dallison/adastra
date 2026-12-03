@@ -138,7 +138,7 @@ void Capcom::Log(const adastra::proto::LogMessage &msg) {
 
 absl::Status Capcom::ConnectUmbilical(const std::string &compute,
                                       co::Coroutine *c) {
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute));
@@ -146,12 +146,29 @@ absl::Status Capcom::ConnectUmbilical(const std::string &compute,
 
   bool was_closed = umbilical->Precondition();
   if (!was_closed) {
-    // Already connecting or connected.
+    // Already connected, or another coroutine is connecting it.  Processes
+    // must not be started on the compute until it has been sent the cgroups,
+    // parameters and variables, so wait for the connection to finish.
+    // Another coroutine may remove the umbilical while we wait.
+    while ((umbilical = FindUmbilical(compute)) != nullptr &&
+           umbilical->IsConnecting()) {
+      c->Millisleep(10);
+    }
     return absl::OkStatus();
   }
-  if (absl::Status status = umbilical->Connect(kNoEvents, c); !status.ok()) {
+  std::shared_ptr<Compute> comp = umbilical->GetCompute();
+  if (absl::Status status = umbilical->Connect(
+          kNoEvents, c,
+          [this, comp, c](std::shared_ptr<stagezero::Client> client) {
+            return SetupCompute(client, comp, c);
+          });
+      !status.ok()) {
     umbilical->Fail();
     return status;
+  }
+  if (FindUmbilical(compute) != umbilical) {
+    return absl::InternalError(absl::StrFormat(
+        "Umbilical to compute %s was removed while connecting", compute));
   }
   if (!umbilical->IsConnected()) {
     return absl::InternalError(
@@ -159,21 +176,18 @@ absl::Status Capcom::ConnectUmbilical(const std::string &compute,
                         "connecting",
                         compute));
   }
+  return absl::OkStatus();
+}
 
-  // NOTE: We do not allow the coroutine to context switch while sending the
-  // data to stagezero as other subsystems that are connected to the same
-  // stagezero might try to start their processes before we have finished
-  // sending the data.  This is accomplished by passing nullptr as the
-  // coroutine pointer to the functions to perform the work.
-
+absl::Status Capcom::SetupCompute(std::shared_ptr<stagezero::Client> client,
+                                  std::shared_ptr<Compute> compute,
+                                  co::Coroutine *c) {
   // Register cgroups
-  if (absl::Status add_status = RegisterComputeCgroups(
-          umbilical->GetClient(), umbilical->GetCompute(), nullptr);
+  if (absl::Status add_status = RegisterComputeCgroups(client, compute, c);
       !add_status.ok()) {
-    umbilical->Disconnect();
     return absl::InternalError(absl::StrFormat(
-        "Failed to add cgroup to compute %s: %s",
-        umbilical->GetCompute()->name.c_str(), add_status.ToString().c_str()));
+        "Failed to add cgroup to compute %s: %s", compute->name.c_str(),
+        add_status.ToString().c_str()));
   }
 
   // Upload all the parameters to stagezero.
@@ -182,25 +196,27 @@ absl::Status Capcom::ConnectUmbilical(const std::string &compute,
   // With no parameters, leave StageZero's parameters alone as the early boot
   // supervisor might have uploaded some.
   if (!parameters.empty()) {
-    if (absl::Status status =
-            umbilical->GetClient()->UploadParameters(parameters, nullptr);
+    if (absl::Status status = client->UploadParameters(parameters, c);
         !status.ok()) {
-      umbilical->Disconnect();
       return absl::InternalError(absl::StrFormat(
           "Failed to upload parameters to compute %s: %s",
-          umbilical->GetCompute()->name.c_str(), status.ToString().c_str()));
+          compute->name.c_str(), status.ToString().c_str()));
     }
   }
 
-  // Add all global symbols to stagezero.
+  // Add all global symbols to stagezero.  Copy them as another coroutine may
+  // add one while we are sending.
+  std::vector<std::tuple<std::string, std::string, bool>> symbols;
   for (auto &[name, sym] : global_symbols_.GetSymbols()) {
-    if (absl::Status status = umbilical->GetClient()->SetGlobalVariable(
-            sym->Name(), sym->Value(), sym->Exported(), nullptr);
+    symbols.emplace_back(sym->Name(), sym->Value(), sym->Exported());
+  }
+  for (auto &[name, value, exported] : symbols) {
+    if (absl::Status status =
+            client->SetGlobalVariable(name, value, exported, c);
         !status.ok()) {
-      umbilical->Disconnect();
       return absl::InternalError(absl::StrFormat(
-          "Failed to set global variable %s on %s: %s", sym->Name().c_str(),
-          umbilical->GetCompute()->name.c_str(), status.ToString().c_str()));
+          "Failed to set global variable %s on %s: %s", name.c_str(),
+          compute->name.c_str(), status.ToString().c_str()));
     }
   }
   return absl::OkStatus();
@@ -214,18 +230,30 @@ void Capcom::DisconnectUmbilical(const std::string &compute,
     return;
   }
 
-  Umbilical &umbilical = it->second;
-  if (absl::Status add_status = RemoveComputeCgroups(
-          umbilical.GetClient(), umbilical.GetCompute(), nullptr);
-      !add_status.ok()) {
-    umbilical.Disconnect();
-    logger_.Log(toolbelt::LogLevel::kError,
-                "Failed to remove cgroup from compute %s: %s",
-                umbilical.GetCompute()->name.c_str(),
-                add_status.ToString().c_str());
+  std::shared_ptr<Umbilical> umbilical = it->second;
+  std::shared_ptr<Compute> comp = umbilical->GetCompute();
+  bool remove_cgroups = !comp->cgroups.empty() && umbilical->IsConnected();
+  // If the umbilical closes, it lets go of the client, but holding on to it
+  // here keeps the connection open for removing the cgroups.
+  std::shared_ptr<stagezero::Client> client = umbilical->GetClient();
+  umbilical->Disconnect(dynamic_only);
+  if (!remove_cgroups) {
+    return;
   }
 
-  umbilical.Disconnect(dynamic_only);
+  // Removing the cgroups means waiting for StageZero, which may be running on
+  // this scheduler, so do it in a coroutine.
+  AddCoroutine(std::make_unique<co::Coroutine>(
+      co_scheduler_,
+      [this, comp, client](co::Coroutine *c) {
+        absl::Status status = RemoveComputeCgroups(client, comp, c);
+        if (!status.ok()) {
+          logger_.Log(toolbelt::LogLevel::kError,
+                      "Failed to remove cgroup from compute %s: %s",
+                      comp->name.c_str(), status.ToString().c_str());
+        }
+      },
+      absl::StrFormat("DisconnectUmbilical.%s", compute)));
 }
 
 void Capcom::LoggerCoroutine(co::Coroutine *c) {
@@ -330,20 +358,35 @@ void Capcom::LoggerFlushCoroutine(co::Coroutine *c) {
 }
 
 absl::Status Capcom::Run() {
+  if (absl::Status status = Start(); !status.ok()) {
+    return status;
+  }
+  co_scheduler_.SetCompletionCallback(
+      [this](co::Coroutine *c) { CoroutineFinished(c); });
+
+  co_scheduler_.Run();
+
+  Shutdown();
+  return absl::OkStatus();
+}
+
+absl::Status Capcom::Start() {
   logger_.Log(toolbelt::LogLevel::kInfo, "Capcom running on address %s",
               addr_.ToString().c_str());
 
-  toolbelt::TCPSocket listen_socket;
-
-  if (absl::Status status = listen_socket.SetReuseAddr(); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
     return status;
   }
 
-  if (absl::Status status = listen_socket.SetReusePort(); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
     return status;
   }
 
-  if (absl::Status status = listen_socket.Bind(addr_, true); !status.ok()) {
+  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
+    return status;
+  }
+
+  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
     return status;
   }
 
@@ -352,12 +395,6 @@ absl::Status Capcom::Run() {
     int64_t val = kReady;
     (void)::write(notify_fd_.Fd(), &val, 8);
   }
-
-  // Register a callback to be called when a coroutine completes.  The
-  // server keeps track of all coroutines created.
-  // This deletes them when they are done.
-  co_scheduler_.SetCompletionCallback(
-      [this](co::Coroutine *c) { coroutines_.erase(c); });
 
   // Start the logger coroutines.
   coroutines_.insert(std::make_unique<co::Coroutine>(
@@ -371,14 +408,12 @@ absl::Status Capcom::Run() {
   // Start the listener coroutine.
   coroutines_.insert(std::make_unique<co::Coroutine>(
       co_scheduler_,
-      [this, &listen_socket](co::Coroutine *c) {
-        ListenerCoroutine(listen_socket, c);
-      },
+      [this](co::Coroutine *c) { ListenerCoroutine(listen_socket_, c); },
       "Listener Socket"));
+  return absl::OkStatus();
+}
 
-  // Run the coroutine main loop.
-  co_scheduler_.Run();
-
+void Capcom::Shutdown() {
   for (auto &client : client_handlers_) {
     client->FlushEvents(nullptr);
   }
@@ -389,8 +424,6 @@ absl::Status Capcom::Run() {
     int64_t val = kStopped;
     (void)::write(notify_fd_.Fd(), &val, 8);
   }
-
-  return absl::OkStatus();
 }
 
 void Capcom::SendSubsystemStatusEvent(Subsystem *subsystem) {
@@ -572,16 +605,16 @@ absl::Status Capcom::Abort(const std::string &reason, bool emergency,
 
   // Now tell all computes (the stagezero running on them) to kill
   // all the processes.
-  for (auto &[_, umbilical] : stagezero_umbilicals_) {
-    if (!umbilical.IsConnected()) {
+  for (auto &umbilical : GetUmbilicals()) {
+    if (!umbilical->IsConnected()) {
       continue;
     }
 
-    absl::Status status = umbilical.GetClient()->Abort(reason, emergency, c);
+    absl::Status status = umbilical->GetClient()->Abort(reason, emergency, c);
     if (!status.ok()) {
       result = absl::InternalError(
           absl::StrFormat("Failed to abort compute %s: %s",
-                          umbilical.GetCompute()->name, status.ToString()));
+                          umbilical->GetCompute()->name, status.ToString()));
     }
   }
   if (emergency) {
@@ -609,17 +642,17 @@ absl::Status Capcom::Abort(const std::string &reason, bool emergency,
 absl::Status Capcom::AddGlobalVariable(const Variable &var, co::Coroutine *c) {
   global_symbols_.AddSymbol(var.name, var.value, var.exported);
   // Send the global variable to all the stagezeros.
-  for (auto &[_, umbilical] : stagezero_umbilicals_) {
-    if (!umbilical.IsConnected()) {
+  for (auto &umbilical : GetUmbilicals()) {
+    if (!umbilical->IsConnected()) {
       continue;
     }
 
-    if (absl::Status status = umbilical.GetClient()->SetGlobalVariable(
+    if (absl::Status status = umbilical->GetClient()->SetGlobalVariable(
             var.name, var.value, var.exported, c);
         !status.ok()) {
       return absl::InternalError(absl::StrFormat(
           "Failed to set global variable %s on compute %s: %s", var.name,
-          umbilical.GetCompute()->name, status.ToString()));
+          umbilical->GetCompute()->name, status.ToString()));
     }
   }
   return absl::OkStatus();
@@ -630,16 +663,16 @@ absl::Status Capcom::PropagateParameterUpdate(const std::string &name,
                                               co::Coroutine *c) {
   absl::Status result = absl::OkStatus();
 
-  for (auto &[_, umbilical] : stagezero_umbilicals_) {
-    if (!umbilical.IsConnected()) {
+  for (auto &umbilical : GetUmbilicals()) {
+    if (!umbilical->IsConnected()) {
       continue;
     }
 
-    absl::Status status = umbilical.GetClient()->SetParameter(name, value, c);
+    absl::Status status = umbilical->GetClient()->SetParameter(name, value, c);
     if (!status.ok()) {
       result = absl::InternalError(absl::StrFormat(
           "Failed to update parameter %s on compute %s: %s", name,
-          umbilical.GetCompute()->name, status.ToString()));
+          umbilical->GetCompute()->name, status.ToString()));
     }
   }
 
@@ -652,12 +685,12 @@ Capcom::PropagateParameterDelete(const std::vector<std::string> &names,
 
   absl::Status result = absl::OkStatus();
 
-  for (auto &[_, umbilical] : stagezero_umbilicals_) {
-    if (!umbilical.IsConnected()) {
+  for (auto &umbilical : GetUmbilicals()) {
+    if (!umbilical->IsConnected()) {
       continue;
     }
 
-    absl::Status status = umbilical.GetClient()->DeleteParameters(names, c);
+    absl::Status status = umbilical->GetClient()->DeleteParameters(names, c);
     if (!status.ok()) {
       // This will fail on the stagezero that deleted the parameter.
     }
@@ -667,14 +700,15 @@ Capcom::PropagateParameterDelete(const std::vector<std::string> &names,
 }
 
 absl::Status Capcom::SetParameter(const std::string &name,
-                                  const parameters::Value &value) {
+                                  const parameters::Value &value,
+                                  co::Coroutine *c) {
   if (absl::Status status = parameters_.SetParameter(name, value);
       !status.ok()) {
     return status;
   }
   SendParameterUpdateEvent(name, value);
 
-  return PropagateParameterUpdate(name, value, nullptr);
+  return PropagateParameterUpdate(name, value, c);
 }
 
 absl::Status Capcom::DeleteParameters(const std::vector<std::string> &names,
@@ -728,7 +762,7 @@ absl::Status Capcom::HandleParameterEvent(
   case adastra::proto::parameters::ParameterEvent::kUpdate: {
     parameters::Value value;
     value.FromProto(event.update().value());
-    if (absl::Status status = SetParameter(event.update().name(), value);
+    if (absl::Status status = SetParameter(event.update().name(), value, c);
         !status.ok()) {
       return status;
     }
@@ -793,9 +827,13 @@ absl::Status
 Capcom::RemoveComputeCgroups(std::shared_ptr<stagezero::Client> client,
                              std::shared_ptr<Compute> compute,
                              co::Coroutine *c) {
+  // Another coroutine may change the cgroups while we wait for StageZero.
+  std::vector<std::string> names;
   for (auto &[name, cgroup] : compute->cgroups) {
-    if (absl::Status status = client->RemoveCgroup(cgroup->name, c);
-        !status.ok()) {
+    names.push_back(cgroup->name);
+  }
+  for (auto &name : names) {
+    if (absl::Status status = client->RemoveCgroup(name, c); !status.ok()) {
       return status;
     }
   }
@@ -823,7 +861,7 @@ absl::Status Capcom::FreezeCgroup(const std::string &compute,
     return absl::InternalError(
         absl::StrFormat("No such cgroup %s on computer %s", cgroup, compute));
   }
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr || !umbilical->IsConnected()) {
     return absl::InternalError(
         absl::StrFormat("Not connected to compute %s", compute));
@@ -844,7 +882,7 @@ absl::Status Capcom::ThawCgroup(const std::string &compute,
         absl::StrFormat("No such cgroup %s on computer %s", cgroup, compute));
   }
 
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr || !umbilical->IsConnected()) {
     return absl::InternalError(
         absl::StrFormat("Not connected to compute %s", compute));
@@ -865,7 +903,7 @@ absl::Status Capcom::KillCgroup(const std::string &compute,
     return absl::InternalError(
         absl::StrFormat("No such cgroup %s on computer %s", cgroup, compute));
   }
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr || !umbilical->IsConnected()) {
     return absl::InternalError(
         absl::StrFormat("Not connected to compute %s", compute));
@@ -943,8 +981,12 @@ absl::Status Capcom::RemoveCgroup(
         const std::string& cgroup_name,
         co::Coroutine* c) {
     if (compute_name.empty()) {
-        // Remove all cgroups from all computes.
-        for (auto& [cname, compute] : computes_) {
+        // Remove all cgroups from all computes.  Another coroutine may add or
+        // remove a compute while we wait.
+        for (auto& cname : ListComputes()) {
+            if (FindCompute(cname) == nullptr) {
+                continue;
+            }
             if (auto status = RemoveCgroup(cname, cgroup_name, c); !status.ok()) {
                 return status;
             }
@@ -968,7 +1010,8 @@ absl::Status Capcom::RemoveCgroup(
     return umbilical->GetClient()->RemoveCgroup(cgroup_name, c);
 }
 
-absl::Status Capcom::RemoveAllCgroups(const std::string& compute_name) {
+absl::Status Capcom::RemoveAllCgroups(const std::string& compute_name,
+                                      co::Coroutine* c) {
     auto comp = FindCompute(compute_name);
     if (comp == nullptr) {
         return absl::InternalError(absl::StrFormat("No such compute %s", compute_name));
@@ -979,9 +1022,10 @@ absl::Status Capcom::RemoveAllCgroups(const std::string& compute_name) {
         comp->cgroups.clear();
         return absl::OkStatus();
     }
+    auto client = umbilical->GetClient();
     auto cgroups = comp->cgroups;
     for (auto& [name, cgroup] : cgroups) {
-        if (auto status = umbilical->GetClient()->RemoveCgroup(name, nullptr); !status.ok()) {
+        if (auto status = client->RemoveCgroup(name, c); !status.ok()) {
             return status;
         }
         if (auto status = comp->RemoveCgroup(name); !status.ok()) {

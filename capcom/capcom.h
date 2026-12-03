@@ -1,6 +1,7 @@
 // Copyright 2024 David Allison
 // All Rights Reserved
 // See LICENSE file for licensing information.
+// Portions of this file are contributed by General Motors.
 
 #pragma once
 
@@ -42,8 +43,17 @@ public:
          bool log_process_output = true);
   ~Capcom();
 
+  // Start, run the scheduler until stopped, then Shutdown.
   absl::Status Run();
   void Stop();
+
+  // For sharing the scheduler with other servers: Start adds Capcom's
+  // coroutines to the scheduler without running it, the scheduler's completion
+  // callback must pass every finished coroutine to CoroutineFinished, and
+  // Shutdown is called after the scheduler stops.
+  absl::Status Start();
+  void Shutdown();
+  void CoroutineFinished(co::Coroutine *c) { coroutines_.erase(c); }
 
   void EnterTestMode() { test_mode_ = true; }
 
@@ -119,7 +129,8 @@ private:
                          co::Coroutine *c);
   absl::Status RemoveCgroup(const std::string &compute_name,
                             const std::string &cgroup_name, co::Coroutine *c);
-  absl::Status RemoveAllCgroups(const std::string &compute_name);
+  absl::Status RemoveAllCgroups(const std::string &compute_name,
+                                co::Coroutine *c);
 
   std::vector<CgroupAssignment>
   ListCgroupAssignments(const std::string &compute_name,
@@ -128,13 +139,14 @@ private:
   void AddUmbilical(std::shared_ptr<Compute> compute, bool is_static) {
     auto it = stagezero_umbilicals_.find(compute->name);
     if (it != stagezero_umbilicals_.end()) {
-      it->second.IncStaticRefs(+1);
+      it->second->IncStaticRefs(+1);
       return;
     }
     stagezero_umbilicals_.emplace(
         compute->name,
-        Umbilical{"capcom", logger_, compute,
-                  std::make_shared<stagezero::Client>(), is_static});
+        std::make_shared<Umbilical>("capcom", logger_, compute,
+                                    std::make_shared<stagezero::Client>(),
+                                    is_static));
   }
 
   void RemoveUmbilical(const std::string &compute, bool dynamic_only) {
@@ -142,11 +154,11 @@ private:
     if (it == stagezero_umbilicals_.end()) {
       return;
     }
-    it->second.IncStaticRefs(-1);
-    if (dynamic_only && it->second.IsStatic()) {
+    it->second->IncStaticRefs(-1);
+    if (dynamic_only && it->second->IsStatic()) {
       return;
     }
-    if (it->second.HasStaticRefs()) {
+    if (it->second->HasStaticRefs()) {
       return;
     }
 
@@ -154,14 +166,28 @@ private:
   }
 
   absl::Status ConnectUmbilical(const std::string &compute, co::Coroutine *c);
+  // Sends a newly connected compute's StageZero everything it needs before
+  // processes can be started on it.
+  absl::Status SetupCompute(std::shared_ptr<stagezero::Client> client,
+                            std::shared_ptr<Compute> compute, co::Coroutine *c);
   void DisconnectUmbilical(const std::string &compute, bool dynamic_only);
 
-  Umbilical *FindUmbilical(const std::string &compute) {
+  std::shared_ptr<Umbilical> FindUmbilical(const std::string &compute) {
     auto it = stagezero_umbilicals_.find(compute);
     if (it == stagezero_umbilicals_.end()) {
       return nullptr;
     }
-    return &it->second;
+    return it->second;
+  }
+
+  // The umbilicals, for loops that may wait while another coroutine adds or
+  // removes one.
+  std::vector<std::shared_ptr<Umbilical>> GetUmbilicals() const {
+    std::vector<std::shared_ptr<Umbilical>> umbilicals;
+    for (auto &[name, umbilical] : stagezero_umbilicals_) {
+      umbilicals.push_back(umbilical);
+    }
+    return umbilicals;
   }
 
   bool AddSubsystem(std::string name, std::shared_ptr<Subsystem> subsystem) {
@@ -256,7 +282,7 @@ private:
                           co::Coroutine *c);
 
   absl::Status SetParameter(const std::string &name,
-                            const parameters::Value &value);
+                            const parameters::Value &value, co::Coroutine *c);
   absl::Status DeleteParameters(const std::vector<std::string> &names,
                                 co::Coroutine *c);
   absl::Status
@@ -274,6 +300,7 @@ private:
 private:
   co::CoroutineScheduler &co_scheduler_;
   toolbelt::InetAddress addr_;
+  toolbelt::TCPSocket listen_socket_;
   bool log_to_output_;
   bool test_mode_;
   toolbelt::FileDescriptor notify_fd_;
@@ -307,7 +334,8 @@ private:
 
   // Connections to the StageZero on each compute.  This is used as the
   // umbilical for common StageZero data like parameters, cgroups, etc.
-  absl::node_hash_map<std::string, Umbilical> stagezero_umbilicals_;
+  absl::flat_hash_map<std::string, std::shared_ptr<Umbilical>>
+      stagezero_umbilicals_;
 
   bool log_process_output_ = true;
 };

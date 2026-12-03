@@ -1,0 +1,38 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# StageZero, Capcom and Flight Director in one single-threaded process.
+cc_binary(
+    name = "adastra",
+    srcs = ["main.cc"],
+    copts = [
+        # MacOS has deprecated daemon for some reason.
+        "-Wno-deprecated-declarations",
+    ],
+    deps = [
+        "//capcom:capcom_lib",
+        "//early_boot",
+        "//flight:flight_lib",
+        "//stagezero:stagezero_lib",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:parse",
+    ],
+)
+
+cc_test(
+    name = "combined_test",
+    size = "medium",
+    srcs = ["combined_test.cc"],
+    data = [
+        ":adastra",
+        "//testdata:loop",
+    ],
+    deps = [
+        "//flight/client",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_googletest//:gtest_main",
+        "@toolbelt//toolbelt",
+    ],
+)

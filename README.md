@@ -836,6 +836,11 @@ The program is simple and has the following commands:
   flight log <filename>- show recorded text log from file
 ```
 
+## Running StageZero, Capcom and FlightDirector in one process
+For embedded systems that don't need them to be separate, `//combined:adastra` runs StageZero, Capcom and FlightDirector together in one single-threaded process with one coroutine scheduler.  They still talk to each other, and to clients, over their usual TCP ports (`--stagezero_port`, `--capcom_port` and `--flight_port`, 6522, 6523 and 6524 by default), so the clients, the `flight` command and `fido` work the same as with separate processes.  Otherwise it takes the separate programs' flags, except that Capcom's `--log_file` is `--capcom_log_file`, and the addresses they use to reach each other come from the ports and `--listen_address`.  It writes 1 to `--notify_fd` once FlightDirector has connected to Capcom, and 2 once everything has stopped.
+
+As with modules, nothing in these servers may block the process; anything that waits for another server must do so through a coroutine.
+
 ## Modules
 A module is a component that runs as a virtual process and communicates with other modules using `Subspace` IPC.  Each module runs in a separate process spawned from a `zygote`.
 
@@ -895,6 +900,7 @@ The software is laid out as a set of directories containing the various componen
 12. **fido**: FDO user interface
 13. **testdata**: some test data for unit tests
 14. **robot**: example robot system (see below)
+15. **combined**: StageZero, Capcom and FlightDirector in one process
 
 ## Building
 This uses `bazel`, Google's build system.  You might need to download it on your system if you don't already have it.  It's easy.

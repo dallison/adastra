@@ -33,7 +33,7 @@ std::shared_ptr<Compute> Subsystem::FindCompute(const std::string &name) const {
 }
 
 void Subsystem::ConnectUmbilical(const std::string &compute) {
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr) {
     capcom_.Log(Name(), toolbelt::LogLevel::kError,
                 "No umbilical found for compute %s", compute.c_str());
@@ -50,7 +50,12 @@ void Subsystem::ConnectUmbilical(const std::string &compute) {
   capcom_.AddCoroutine(std::make_unique<co::Coroutine>(
       capcom_.co_scheduler_,
       [subsystem = shared_from_this(), umbilical, compute](co::Coroutine *c) {
-        while (subsystem->IsConnecting()) {
+        // The subsystem may let go of the umbilical whenever we wait, and then
+        // nobody needs it connected.
+        auto still_wanted = [&] {
+          return subsystem->FindUmbilical(compute) == umbilical;
+        };
+        while (subsystem->IsConnecting() && still_wanted()) {
           // Connect the umbilical to the stagezero client.
           if (absl::Status status =
                   subsystem->capcom_.ConnectUmbilical(compute, c);
@@ -60,6 +65,9 @@ void Subsystem::ConnectUmbilical(const std::string &compute) {
                                    status.ToString().c_str());
             c->Sleep(1);
             continue;
+          }
+          if (!still_wanted()) {
+            return;
           }
 
           if (absl::Status status = umbilical->Connect(kAllEvents, c);
@@ -71,7 +79,7 @@ void Subsystem::ConnectUmbilical(const std::string &compute) {
             c->Sleep(1);
             continue;
           }
-          if (!umbilical->IsConnected()) {
+          if (!umbilical->IsConnected() || !still_wanted()) {
             // Disconnected while connecting; nobody needs it any more.
             return;
           }
@@ -83,7 +91,7 @@ void Subsystem::ConnectUmbilical(const std::string &compute) {
 }
 
 void Subsystem::DisconnectUmbilical(const std::string &compute) {
-  Umbilical *umbilical = FindUmbilical(compute);
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(compute);
   if (umbilical == nullptr) {
     capcom_.Log(Name(), toolbelt::LogLevel::kError,
                 "No umbilical found for compute %s", compute.c_str());
@@ -92,18 +100,23 @@ void Subsystem::DisconnectUmbilical(const std::string &compute) {
 
   umbilical->Disconnect();
   capcom_.DisconnectUmbilical(compute, true);
+  // The state machine may be waiting on the client the umbilical has let go
+  // of, which keeps it connected until the state machine lets go too.
+  Wakeup();
 }
 
 void Subsystem::AddUmbilicalReference(std::shared_ptr<Compute> compute) {
   auto it = umbilicals_.find(compute->name);
   if (it == umbilicals_.end()) {
-    umbilicals_.insert(
-        {compute->name, Umbilical(Name(), capcom_.logger_, compute,
-                                  std::make_shared<stagezero::Client>())});
-    it = umbilicals_.find(compute->name);
+    it = umbilicals_
+             .emplace(compute->name,
+                      std::make_shared<Umbilical>(
+                          Name(), capcom_.logger_, compute,
+                          std::make_shared<stagezero::Client>()))
+             .first;
     capcom_.AddUmbilical(compute, false);
   }
-  it->second.IncStaticRefs(+1);
+  it->second->IncStaticRefs(+1);
 }
 
 void Subsystem::RemoveUmbilicalReference(const std::string &compute) {
@@ -111,21 +124,22 @@ void Subsystem::RemoveUmbilicalReference(const std::string &compute) {
   if (it == umbilicals_.end()) {
     return;
   }
-  it->second.IncStaticRefs(-1);
-  if (it->second.HasStaticRefs()) {
+  it->second->IncStaticRefs(-1);
+  if (it->second->HasStaticRefs()) {
     return;
   }
   umbilicals_.erase(it);
   // Remove the main umbilical if it's not static.
   capcom_.RemoveUmbilical(compute, true);
+  Wakeup();
 }
 
-Umbilical *Subsystem::FindUmbilical(const std::string &compute) {
+std::shared_ptr<Umbilical> Subsystem::FindUmbilical(const std::string &compute) {
   auto it = umbilicals_.find(compute);
   if (it == umbilicals_.end()) {
     return nullptr;
   }
-  return &it->second;
+  return it->second;
 }
 
 co::CoroutineScheduler &Subsystem::Scheduler() { return capcom_.co_scheduler_; }
@@ -272,12 +286,12 @@ absl::Status Subsystem::SendInput(const std::string &process, int fd,
   if (proc == nullptr) {
     return absl::InternalError(absl::StrFormat("No such process %s", process));
   }
-  Umbilical *umbilical = FindUmbilical(proc->GetCompute());
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(proc->GetCompute());
   if (umbilical == nullptr) {
     return absl::InternalError(absl::StrFormat(
         "No umbilical found for compute %s", proc->GetCompute()));
   }
-  return proc->SendInput(umbilical, fd, data, c);
+  return proc->SendInput(umbilical.get(), fd, data, c);
 }
 
 absl::Status Subsystem::CloseFd(const std::string &process, int fd,
@@ -286,12 +300,12 @@ absl::Status Subsystem::CloseFd(const std::string &process, int fd,
   if (proc == nullptr) {
     return absl::InternalError(absl::StrFormat("No such process %s", process));
   }
-  Umbilical *umbilical = FindUmbilical(proc->GetCompute());
+  std::shared_ptr<Umbilical> umbilical = FindUmbilical(proc->GetCompute());
   if (umbilical == nullptr) {
     return absl::InternalError(absl::StrFormat(
         "No umbilical found for compute %s", proc->GetCompute()));
   }
-  return proc->CloseFd(umbilical, fd, c);
+  return proc->CloseFd(umbilical.get(), fd, c);
 }
 
 void Subsystem::SendToChildren(AdminState state, uint32_t client_id) {
@@ -326,7 +340,9 @@ absl::StatusOr<std::shared_ptr<Message>> Subsystem::ReadMessage() {
 }
 
 absl::Status Subsystem::LaunchProcesses(co::Coroutine *c) {
-  for (auto &proc : processes_) {
+  // Processes can be added while we wait.
+  std::vector<std::shared_ptr<Process>> processes = processes_;
+  for (auto &proc : processes) {
     if (proc->IsAlive()) {
       // A process still waiting for its start event exists in StageZero;
       // launching it again would start a second copy beside it.
@@ -358,7 +374,9 @@ void Subsystem::ReleaseDaemons() {
 
 void Subsystem::StopProcesses(co::Coroutine *c) {
   ReleaseDaemons();
-  for (auto &proc : processes_) {
+  // Processes can be added while we wait.
+  std::vector<std::shared_ptr<Process>> processes = processes_;
+  for (auto &proc : processes) {
     if (!proc->IsAlive()) {
       // Proc isn't alive, but it might be connected.
       proc->Disconnect(shared_from_this());
@@ -627,7 +645,7 @@ void Process::Disconnect(std::shared_ptr<Subsystem> subsystem) {
 }
 
 bool Process::IsConnected(Subsystem *subsystem) const {
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return false;
   }
@@ -704,7 +722,7 @@ void Process::ParseStreams(
 
 absl::Status Process::Stop(Subsystem *subsystem, co::Coroutine *c) {
   num_restarts_ = 0;
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
@@ -733,7 +751,7 @@ absl::Status
 Process::SendTelemetryCommand(std::shared_ptr<Subsystem> subsystem,
                               const adastra::proto::telemetry::Command &cmd,
                               co::Coroutine *c) {
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
@@ -796,7 +814,7 @@ absl::Status StaticProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
     AddStream(options.streams, stream);
   }
 
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
@@ -852,7 +870,7 @@ absl::Status Zygote::Launch(Subsystem *subsystem, co::Coroutine *c) {
     AddStream(options.streams, stream);
   }
 
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));
@@ -923,7 +941,7 @@ absl::Status VirtualProcess::Launch(Subsystem *subsystem, co::Coroutine *c) {
     options.parameters.push_back({param.name, param.value});
   }
 
-  Umbilical *umbilical = subsystem->FindUmbilical(compute_);
+  std::shared_ptr<Umbilical> umbilical = subsystem->FindUmbilical(compute_);
   if (umbilical == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No umbilical found for compute %s", compute_));

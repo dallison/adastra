@@ -388,7 +388,7 @@ public:
   std::shared_ptr<Compute> FindCompute(const std::string &name) const;
 
   void AddUmbilicalReference(std::shared_ptr<Compute> compute);
-  Umbilical *FindUmbilical(const std::string &compute);
+  std::shared_ptr<Umbilical> FindUmbilical(const std::string &compute);
   void RemoveUmbilicalReference(const std::string &compute);
 
   absl::Status
@@ -610,7 +610,7 @@ private:
   // needs.  It will connect these to stagezero when it needs to start
   // a process on that compute.  Subsystems can't share umbilicals as
   // they each read events in their state machines.
-  absl::node_hash_map<std::string, Umbilical> umbilicals_;
+  absl::flat_hash_map<std::string, std::shared_ptr<Umbilical>> umbilicals_;
 
   bool interactive_ = false;
   toolbelt::FileDescriptor interactive_output_;
