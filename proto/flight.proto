@@ -18,6 +18,7 @@ message Stream {
     STAGEZERO = 1; // Same as stagezero process.
     FILE = 2;      // Read/write a file (filename must be specified)
     CLOSE = 3;     // Close the stream.
+    SYSLOG = 4;    // stagezero SYSLOG disposition (syslog(3)).
   }
   Disposition where = 1;
   bool tty = 2;

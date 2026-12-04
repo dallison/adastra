@@ -386,13 +386,17 @@ static void ParseStream(const std::string &process_name,
   case flight::proto::Stream::CLOSE:
     s.disposition = Stream::Disposition::kClose;
     break;
+  case flight::proto::Stream::SYSLOG:
+    s.disposition = Stream::Disposition::kSyslog;
+    break;
   default:
     return;
   }
   // If the stdin is missing, omit it from the output vector.  There's
-  // no meaning to redirecting stdin from the logger, but omitting it
-  // will select the default value, which is kLog.
-  if (fd == STDIN_FILENO && s.disposition == Stream::Disposition::kLog) {
+  // no meaning to redirecting stdin from the logger or syslog, but
+  // omitting it will select the default value, which is kLog.
+  if (fd == STDIN_FILENO && (s.disposition == Stream::Disposition::kLog ||
+                             s.disposition == Stream::Disposition::kSyslog)) {
     return;
   }
   if (fd == STDIN_FILENO) {
