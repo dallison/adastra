@@ -4,6 +4,7 @@
 // Portions of this file are contributed by General Motors.
 
 #include "flight/flight_director.h"
+#include "common/startup_profile.h"
 #include "toolbelt/hexdump.h"
 #include <cassert>
 #include <fcntl.h>
@@ -29,7 +30,7 @@ FlightDirector::FlightDirector(co::CoroutineScheduler &scheduler,
       autostart_capcom_client_(
           std::make_unique<adastra::capcom::client::Client>(
               adastra::capcom::client::ClientMode::kNonBlocking)),
-      logger_("flight") {
+      logger_("flight", log_to_output) {
   logger_.SetLogLevel(log_level);
 }
 
@@ -141,16 +142,19 @@ absl::Status FlightDirector::Start() {
   if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
     return status;
   }
+  StartupMark("flight_bind");
 
   if (absl::Status status =
           LoadAllSubsystemGraphs(std::filesystem::path(root_dir_));
       !status.ok()) {
     return status;
   }
+  StartupMark("load_graphs");
 
   if (absl::Status status = CheckForSubsystemLoops(); !status.ok()) {
     return status;
   }
+  StartupMark("check_loops");
 
   // Capcom may be running on this scheduler, so connect to it from a
   // coroutine and only start serving clients once connected.
@@ -165,9 +169,16 @@ absl::Status FlightDirector::Start() {
           co_scheduler_.Stop();
           return;
         }
+        StartupMark("capcom_connect");
 
-        // Notify listener that we are ready.
+        // Notify first so profile log I/O is not charged to readiness.
+        StartupMark("ready");
         if (notify_fd_.Valid()) {
+          int64_t val = kReady;
+          (void)::write(notify_fd_.Fd(), &val, 8);
+        }
+        StartupFlushMarks();
+        if (notify_fd_.Valid() && StartupProfileEnabled()) {
           int64_t val = kReady;
           (void)::write(notify_fd_.Fd(), &val, 8);
         }
@@ -429,7 +440,6 @@ absl::Status FlightDirector::LoadSubsystemGraph(
     }
     Compute compute = {c.name(), toolbelt::InetAddress(c.ip_addr(), c.port()),
                        std::move(cgroups)};
-    std::cerr << "adding compute " << c.name() << " addr " << compute.addr.ToString() << std::endl;
     AddCompute(c.name(), std::move(compute));
   }
 
