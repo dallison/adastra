@@ -65,6 +65,13 @@ Capcom::~Capcom() {
 
 void Capcom::Stop() { co_scheduler_.Stop(); }
 
+void Capcom::ReleaseClient(uint32_t client_id) {
+  for (auto &[name, subsystem] : subsystems_) {
+    (void)name;
+    subsystem->ReleaseClient(client_id);
+  }
+}
+
 void Capcom::CloseHandler(std::shared_ptr<ClientHandler> handler) {
   for (auto it = client_handlers_.begin(); it != client_handlers_.end(); it++) {
     if (*it == handler) {
@@ -97,6 +104,10 @@ Capcom::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
         handler->Run(c);
         logger_.Log(toolbelt::LogLevel::kDebug, "client %s closed",
                     handler->GetClientName().c_str());
+        // FlightDirector drops its autostart client after startup. Leaving
+        // that client's bit set made every later stop a no-op, because stop
+        // only goes offline when no client still holds the subsystem.
+        ReleaseClient(client_id);
         client_ids_.Clear(client_id);
         handler->Shutdown();
         CloseHandler(handler);

@@ -537,6 +537,34 @@ TEST_F(CapcomTest, StartSimpleSubsystem) {
   ASSERT_TRUE(status.ok());
 }
 
+// The client that started a subsystem may disconnect (FlightDirector does
+// this after autostart). A different client must still be able to stop it.
+TEST_F(CapcomTest, StopAfterStarterDisconnects) {
+  {
+    adastra::capcom::client::Client starter(ClientMode::kBlocking);
+    InitClient(starter, "starter");
+    absl::Status status = starter.AddSubsystem(
+        "held", {.static_processes = {{
+                    .name = "loop",
+                    .executable = "${runfiles_dir}/_main/testdata/loop",
+                }}});
+    ASSERT_TRUE(status.ok());
+    status = starter.StartSubsystem("held");
+    ASSERT_TRUE(status.ok());
+  }
+  // Let Capcom observe the starter's disconnect and drop its hold.
+  sleep(1);
+
+  adastra::capcom::client::Client stopper(ClientMode::kNonBlocking);
+  InitClient(stopper, "stopper");
+  absl::Status status = stopper.StopSubsystem("held");
+  ASSERT_TRUE(status.ok());
+  WaitForState(stopper, "held", AdminState::kOffline, OperState::kOffline);
+
+  status = stopper.RemoveSubsystem("held", false);
+  ASSERT_TRUE(status.ok());
+}
+
 TEST_F(CapcomTest, StartSimpleSubsystemTelemetry) {
   adastra::capcom::client::Client client(ClientMode::kBlocking);
   InitClient(client, "foobar1");

@@ -385,6 +385,15 @@ public:
     return it->second;
   }
 
+  // Drop this client's hold without changing oper state. A client that
+  // disconnects must not keep the subsystem online, or a later stop from
+  // another client cannot take it offline.
+  void ReleaseClient(uint32_t client_id) {
+    if (client_id != kNoClient) {
+      active_clients_.Clear(client_id);
+    }
+  }
+
   std::shared_ptr<Compute> FindCompute(const std::string &name) const;
 
   void AddUmbilicalReference(std::shared_ptr<Compute> compute);

@@ -83,6 +83,9 @@ private:
   void Log(const adastra::proto::LogMessage &msg);
 
   void CloseHandler(std::shared_ptr<ClientHandler> handler);
+  // Clear client_id from every subsystem's active set. The subsystems keep
+  // running; the hold is what would block a later stop.
+  void ReleaseClient(uint32_t client_id);
   void ListenerCoroutine(toolbelt::TCPSocket &listen_socket, co::Coroutine *c);
   void LoggerCoroutine(co::Coroutine *c);
   void LoggerFlushCoroutine(co::Coroutine *c);
