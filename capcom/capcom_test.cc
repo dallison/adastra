@@ -565,6 +565,35 @@ TEST_F(CapcomTest, StopAfterStarterDisconnects) {
   ASSERT_TRUE(status.ok());
 }
 
+// FlightDirector's autostart client is non-blocking and is destroyed as soon
+// as the start RPC returns, before Capcom applies it. The subsystem must
+// still come online, and another client must be able to stop it.
+TEST_F(CapcomTest, StopAfterAutostartClientDrops) {
+  adastra::capcom::client::Client watcher(ClientMode::kNonBlocking);
+  InitClient(watcher, "watcher");
+  {
+    adastra::capcom::client::Client starter(ClientMode::kNonBlocking);
+    InitClient(starter, "autostart");
+    absl::Status status = starter.AddSubsystem(
+        "autostarted", {.static_processes = {{
+                           .name = "loop",
+                           .executable = "${runfiles_dir}/_main/testdata/loop",
+                       }}});
+    ASSERT_TRUE(status.ok());
+    status = starter.StartSubsystem("autostarted");
+    ASSERT_TRUE(status.ok());
+  }
+  WaitForState(watcher, "autostarted", AdminState::kOnline, OperState::kOnline);
+
+  absl::Status status = watcher.StopSubsystem("autostarted");
+  ASSERT_TRUE(status.ok());
+  WaitForState(watcher, "autostarted", AdminState::kOffline,
+               OperState::kOffline);
+
+  status = watcher.RemoveSubsystem("autostarted", false);
+  ASSERT_TRUE(status.ok());
+}
+
 TEST_F(CapcomTest, StartSimpleSubsystemTelemetry) {
   adastra::capcom::client::Client client(ClientMode::kBlocking);
   InitClient(client, "foobar1");

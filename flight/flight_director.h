@@ -138,8 +138,10 @@ class FlightDirector {
   bool log_to_output_ = true;
   toolbelt::FileDescriptor notify_fd_;
 
+  // One Capcom client for registration, autostart, and later flight
+  // start/stop. A stop only drops the calling client's hold, so autostart
+  // has to be that same client or `flight stop` cannot take it offline.
   capcom::client::Client capcom_client_;
-  std::unique_ptr<capcom::client::Client> autostart_capcom_client_;
 
   // All coroutines are owned by this set.
   absl::flat_hash_set<std::unique_ptr<co::Coroutine>> coroutines_;

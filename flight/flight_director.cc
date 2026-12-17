@@ -27,9 +27,6 @@ FlightDirector::FlightDirector(co::CoroutineScheduler &scheduler,
       capcom_addr_(capcom_addr), root_dir_(root_dir),
       log_to_output_(log_to_output), notify_fd_(notify_fd),
       capcom_client_(adastra::capcom::client::ClientMode::kNonBlocking),
-      autostart_capcom_client_(
-          std::make_unique<adastra::capcom::client::Client>(
-              adastra::capcom::client::ClientMode::kNonBlocking)),
       logger_("flight", log_to_output) {
   logger_.SetLogLevel(log_level);
 }
@@ -116,13 +113,6 @@ void FlightDirector::Shutdown() {
 }
 
 absl::Status FlightDirector::ConnectToCapcom(co::Coroutine *c) {
-  // We have two capcom clients, one for autostart subsystems that need to
-  // continue running, and the other for regular subsystems.
-  if (absl::Status status = autostart_capcom_client_->Init(
-          capcom_addr_, "FlightDirector", kLogMessageEvents, c);
-      !status.ok()) {
-    return status;
-  }
   return capcom_client_.Init(capcom_addr_, "FlightDirector", kAllEvents, c);
 }
 
@@ -233,8 +223,6 @@ absl::Status FlightDirector::Start() {
                       << status.ToString() << std::endl;
           }
         }
-        // Don't need the autostart client now.
-        autostart_capcom_client_.reset();
       },
       "Startup"));
   return absl::OkStatus();
@@ -837,7 +825,7 @@ absl::Status FlightDirector::AutostartSubsystem(Subsystem *subsystem,
   if (subsystem->disabled) {
     return absl::OkStatus();
   }
-  return autostart_capcom_client_->StartSubsystem(
+  return capcom_client_.StartSubsystem(
       subsystem->name, adastra::capcom::client::RunMode::kNoninteractive,
       nullptr, c);
 }

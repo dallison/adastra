@@ -507,6 +507,8 @@ void ClientHandler::HandleStopSubsystem(const proto::StopSubsystemRequest &req,
         absl::StrFormat("No such subsystem %s", req.subsystem()));
     return;
   }
+  capcom_.Log(subsystem->Name(), toolbelt::LogLevel::kInfo,
+              "Stop %s from client %d", subsystem->Name().c_str(), id_);
   auto message = std::make_shared<Message>(
       Message{.code = Message::kChangeAdmin,
               .client_id = id_,
