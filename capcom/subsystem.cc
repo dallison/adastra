@@ -592,6 +592,9 @@ void Subsystem::BuildStatus(adastra::proto::SubsystemStatus *status) {
   }
   status->set_alarm_count(alarm_count_);
   status->set_restart_count(restart_count_);
+  for (auto &child : children_) {
+    status->add_children(child->Name());
+  }
 
   // Processes.
   for (auto &proc : processes_) {

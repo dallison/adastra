@@ -274,6 +274,18 @@ absl::Status ShowCommand::Execute(flight::client::Client *client, int argc,
             << toolbelt::color::ResetColor() << std::endl;
   std::cout << "  alarms: " << subsystem->alarm_count
             << "  restarts: " << subsystem->restart_count << std::endl;
+  std::cout << "  children: ";
+  if (subsystem->children.empty()) {
+    std::cout << "-" << std::endl;
+  } else {
+    for (size_t i = 0; i < subsystem->children.size(); i++) {
+      if (i > 0) {
+        std::cout << ", ";
+      }
+      std::cout << subsystem->children[i];
+    }
+    std::cout << std::endl;
+  }
 
   struct winsize win;
   int cols = 80;
@@ -281,8 +293,7 @@ absl::Status ShowCommand::Execute(flight::client::Client *client, int argc,
     cols = win.ws_col;
   }
 
-  toolbelt::Table table(
-      {"name", "type", "compute", "pid", "status", "alarms"});
+  toolbelt::Table table({"name", "type", "pid", "status", "alarms"});
   for (auto &proc : subsystem->processes) {
     table.AddRow();
     toolbelt::color::Color status_color =
@@ -290,13 +301,12 @@ absl::Status ShowCommand::Execute(flight::client::Client *client, int argc,
                      : toolbelt::color::BoldMagenta();
     table.SetCell(0, toolbelt::Table::MakeCell(proc.name));
     table.SetCell(1, toolbelt::Table::MakeCell(ProcessTypeName(proc.type)));
-    table.SetCell(2, toolbelt::Table::MakeCell(proc.compute));
     table.SetCell(
-        3, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.pid)));
-    table.SetCell(4, toolbelt::Table::MakeCell(
+        2, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.pid)));
+    table.SetCell(3, toolbelt::Table::MakeCell(
                          proc.running ? "running" : "stopped", status_color));
     table.SetCell(
-        5, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.alarm_count)));
+        4, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.alarm_count)));
   }
   table.Print(cols, std::cout);
   return absl::OkStatus();
