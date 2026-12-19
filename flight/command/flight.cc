@@ -6,6 +6,7 @@
 #include "flight/command/flight.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
+#include "absl/strings/str_format.h"
 #include "common/stream.h"
 #include "flight/client/client.h"
 #include "proto/log.pb.h"
@@ -54,6 +55,7 @@ void FlightCommand::InitCommands() {
   AddCommand(std::make_unique<StartCommand>());
   AddCommand(std::make_unique<StopCommand>());
   AddCommand(std::make_unique<StatusCommand>());
+  AddCommand(std::make_unique<ShowCommand>());
   AddCommand(std::make_unique<AbortCommand>());
   AddCommand(std::make_unique<HelpCommand>());
   AddCommand(std::make_unique<AlarmsCommand>());
@@ -107,6 +109,7 @@ absl::Status HelpCommand::Execute(flight::client::Client *client, int argc,
   std::cout << "  flight run <subsystem> - run a subsystem interactively\n";
   std::cout << "  flight stop <subsystem> - stop a subsystem\n";
   std::cout << "  flight status - show status of all subsystems\n";
+  std::cout << "  flight show <subsystem> - show processes in a subsystem\n";
   std::cout << "  flight abort <subsystem> - abort all subsystems\n";
   std::cout << "  flight alarms - show all alarms\n";
   std::cout << "  flight log - show live text log\n";
@@ -188,6 +191,112 @@ absl::Status StatusCommand::Execute(flight::client::Client *client, int argc,
                          OperStateName(subsystem.oper_state), oper_color));
     table.SetCell(3, toolbelt::Table::MakeCell(
                          absl::StrFormat("%d", subsystem.processes.size())));
+  }
+  table.Print(cols, std::cout);
+  return absl::OkStatus();
+}
+
+static const char *ProcessTypeName(ProcessType t) {
+  switch (t) {
+  case ProcessType::kStatic:
+    return "static";
+  case ProcessType::kZygote:
+    return "zygote";
+  case ProcessType::kVirtual:
+    return "virtual";
+  }
+  return "unknown";
+}
+
+absl::Status ShowCommand::Execute(flight::client::Client *client, int argc,
+                                  char **argv) const {
+  if (argc < 3) {
+    return absl::InternalError("usage: flight show <subsystem>");
+  }
+  std::string subsystem_name = argv[2];
+
+  absl::StatusOr<std::vector<SubsystemStatus>> subsystems =
+      client->GetSubsystems();
+  if (!subsystems.ok()) {
+    return subsystems.status();
+  }
+
+  const SubsystemStatus *subsystem = nullptr;
+  for (auto &s : *subsystems) {
+    if (s.subsystem == subsystem_name) {
+      subsystem = &s;
+      break;
+    }
+  }
+  if (subsystem == nullptr) {
+    return absl::NotFoundError(
+        absl::StrFormat("subsystem %s not found", subsystem_name));
+  }
+
+  toolbelt::color::Color admin_color;
+  toolbelt::color::Color oper_color;
+  switch (subsystem->admin_state) {
+  case AdminState::kOffline:
+    admin_color = toolbelt::color::BoldMagenta();
+    break;
+  case AdminState::kOnline:
+    admin_color = toolbelt::color::BoldGreen();
+    break;
+  }
+  switch (subsystem->oper_state) {
+  case OperState::kOffline:
+    oper_color = toolbelt::color::BoldMagenta();
+    break;
+  case OperState::kBroken:
+  case OperState::kDegraded:
+    oper_color = toolbelt::color::BoldRed();
+    break;
+  case OperState::kOnline:
+    oper_color = toolbelt::color::BoldGreen();
+    break;
+  case OperState::kRestarting:
+  case OperState::kConnecting:
+  case OperState::kStartingChildren:
+  case OperState::kStartingProcesses:
+  case OperState::kRestartingProcesses:
+  case OperState::kStoppingChildren:
+  case OperState::kStoppingProcesses:
+    oper_color = toolbelt::color::BoldYellow();
+    break;
+  }
+
+  std::cout << "subsystem: " << subsystem->subsystem << std::endl;
+  std::cout << "  admin: " << toolbelt::color::SetColor(admin_color)
+            << AdminStateName(subsystem->admin_state)
+            << toolbelt::color::ResetColor() << std::endl;
+  std::cout << "  oper:  " << toolbelt::color::SetColor(oper_color)
+            << OperStateName(subsystem->oper_state)
+            << toolbelt::color::ResetColor() << std::endl;
+  std::cout << "  alarms: " << subsystem->alarm_count
+            << "  restarts: " << subsystem->restart_count << std::endl;
+
+  struct winsize win;
+  int cols = 80;
+  if (ioctl(0, TIOCGWINSZ, &win) == 0) {
+    cols = win.ws_col;
+  }
+
+  toolbelt::Table table(
+      {"name", "type", "compute", "pid", "status", "alarms"});
+  for (auto &proc : subsystem->processes) {
+    table.AddRow();
+    toolbelt::color::Color status_color =
+        proc.running ? toolbelt::color::BoldGreen()
+                     : toolbelt::color::BoldMagenta();
+    table.SetCell(0, toolbelt::Table::MakeCell(proc.name));
+    table.SetCell(1, toolbelt::Table::MakeCell(ProcessTypeName(proc.type)));
+    table.SetCell(2, toolbelt::Table::MakeCell(proc.compute));
+    table.SetCell(
+        3, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.pid)));
+    table.SetCell(4, toolbelt::Table::MakeCell(
+                         proc.running ? "running" : "stopped", status_color));
+    table.SetCell(
+        5, toolbelt::Table::MakeCell(absl::StrFormat("%d", proc.alarm_count)));
   }
   table.Print(cols, std::cout);
   return absl::OkStatus();
