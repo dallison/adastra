@@ -12,6 +12,7 @@
 #include "absl/flags/parse.h"
 #include "capcom/capcom.h"
 #include "co/coroutine.h"
+#include "common/startup_profile.h"
 #include "early_boot/early_boot.h"
 #include "flight/flight_director.h"
 #include "stagezero/stagezero.h"
@@ -99,7 +100,9 @@ static toolbelt::InetAddress ConnectAddress(const std::string &addr,
 }
 
 int main(int argc, char **argv) {
+  adastra::StartupMark("main");
   absl::ParseCommandLine(argc, argv);
+  adastra::StartupMark("flags");
 
   std::string root_dir = absl::GetFlag(FLAGS_config_root_dir);
   if (root_dir.empty()) {
@@ -142,6 +145,7 @@ int main(int argc, char **argv) {
       scheduler, ListenAddress(listen_addr, absl::GetFlag(FLAGS_flight_port)),
       ConnectAddress(listen_addr, capcom_port), root_dir, log_level,
       log_to_output, absl::GetFlag(FLAGS_notify_fd));
+  adastra::StartupMark("construct");
 
   scheduler.SetCompletionCallback([&](co::Coroutine *c) {
     stagezero->CoroutineFinished(c);
@@ -154,15 +158,18 @@ int main(int argc, char **argv) {
               << std::endl;
     exit(1);
   }
+  adastra::StartupMark("stagezero");
   if (absl::Status status = capcom->Start(); !status.ok()) {
     std::cerr << "Failed to start Capcom: " << status.ToString() << std::endl;
     exit(1);
   }
+  adastra::StartupMark("capcom");
   if (absl::Status status = flight->Start(); !status.ok()) {
     std::cerr << "Failed to start Flight Director: " << status.ToString()
               << std::endl;
     exit(1);
   }
+  adastra::StartupMark("flight_start");
 
   std::unique_ptr<adastra::early_boot::EarlyBoot> early_boot;
   if (std::string config = absl::GetFlag(FLAGS_early_boot_config);

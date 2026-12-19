@@ -65,6 +65,17 @@ Capcom::~Capcom() {
 
 void Capcom::Stop() { co_scheduler_.Stop(); }
 
+void Capcom::ReleaseClient(uint32_t client_id) {
+  for (auto &[name, subsystem] : subsystems_) {
+    (void)name;
+    subsystem->ReleaseClient(client_id);
+  }
+}
+
+bool Capcom::ClientConnected(uint32_t client_id) const {
+  return client_ids_.Contains(client_id);
+}
+
 void Capcom::CloseHandler(std::shared_ptr<ClientHandler> handler) {
   for (auto it = client_handlers_.begin(); it != client_handlers_.end(); it++) {
     if (*it == handler) {
@@ -97,7 +108,12 @@ Capcom::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
         handler->Run(c);
         logger_.Log(toolbelt::LogLevel::kDebug, "client %s closed",
                     handler->GetClientName().c_str());
+        // Mark the client gone before dropping its holds. A start request
+        // still queued must see the client as disconnected and not record a
+        // hold; clearing the id afterwards loses that race and a later stop
+        // cannot take the subsystem offline.
         client_ids_.Clear(client_id);
+        ReleaseClient(client_id);
         handler->Shutdown();
         CloseHandler(handler);
       },
