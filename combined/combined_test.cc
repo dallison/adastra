@@ -123,7 +123,9 @@ public:
     }
   }
 
-  bool Start(const std::filesystem::path &config_root, Transport transport) {
+  bool Start(const std::filesystem::path &config_root, Transport transport,
+             const std::optional<std::string> &early_boot_config =
+                 std::nullopt) {
     int notify[2];
     if (::pipe(notify) != 0) {
       return false;
@@ -141,6 +143,9 @@ public:
         absl::StrFormat("--logdir=%s", getenv("TEST_TMPDIR")),
         "--log_level=debug",
     };
+    if (early_boot_config.has_value()) {
+      args.push_back("--early_boot_config=" + *early_boot_config);
+    }
     pid_ = ::fork();
     if (pid_ < 0) {
       return false;
@@ -268,6 +273,78 @@ TEST_P(CombinedTest, RunsSubsystemsAndStops) {
   for (const char *suffix : {".stagezero", ".capcom", ".flight"}) {
     EXPECT_FALSE(std::filesystem::exists(SocketPrefix() + suffix)) << suffix;
   }
+}
+
+// Early boot and Flight Director share a daemon process: starting its
+// subsystem picks up the running process, and stopping the subsystem
+// leaves it running for early boot to stop at shutdown.
+TEST(CombinedUnixTest, SharesEarlyBootDaemonWithFlight) {
+  std::filesystem::path root = WriteConfig(Transport::kUnix);
+  WriteFile(root / "shared.pb.txt", R"(
+subsystem {
+  name: "shared"
+  static_process {
+    name: "shared"
+    executable: "${runfiles_dir}/_main/testdata/loop"
+    compute: "localhost"
+    options {
+      daemon: true
+    }
+  }
+}
+interface: "shared"
+)");
+  WriteFile(root / "autostart.pb.txt", "autostart: \"shared\"\n");
+
+  std::filesystem::path early_boot_config =
+      std::filesystem::path(getenv("TEST_TMPDIR")) / "early_boot.pb.txt";
+  WriteFile(early_boot_config, R"(
+processes {
+  name: "shared"
+  executable: "${runfiles_dir}/_main/testdata/loop"
+  options {
+    daemon: true
+    telemetry_shutdown: false
+  }
+}
+)");
+
+  Combined combined;
+  ASSERT_TRUE(combined.Start(root, Transport::kUnix,
+                             early_boot_config.string()));
+  ASSERT_EQ(kReady, combined.WaitForNotify(10s));
+
+  adastra::flight::client::Client client;
+  ASSERT_TRUE(client.Init(SocketPrefix() + ".flight", "combined_test").ok());
+  ASSERT_TRUE(WaitFor([&] { return IsOnline(client, "shared"); }, 10s));
+
+  std::optional<adastra::SubsystemStatus> subsystem =
+      FindSubsystem(client, "shared");
+  ASSERT_TRUE(subsystem.has_value());
+  ASSERT_EQ(1, subsystem->processes.size());
+  ASSERT_TRUE(subsystem->processes[0].running);
+  pid_t pid = subsystem->processes[0].pid;
+  ASSERT_GT(pid, 0);
+  ASSERT_EQ(0, ::kill(pid, 0));
+
+  // Stopping the subsystem leaves the early boot daemon running.
+  ASSERT_TRUE(client.StopSubsystem("shared").ok());
+  ASSERT_TRUE(WaitFor([&] { return !IsOnline(client, "shared"); }, 5s));
+  EXPECT_EQ(0, ::kill(pid, 0));
+
+  // Starting it again picks up the same process.
+  ASSERT_TRUE(client.StartSubsystem("shared").ok());
+  ASSERT_TRUE(WaitFor([&] { return IsOnline(client, "shared"); }, 10s));
+  subsystem = FindSubsystem(client, "shared");
+  ASSERT_TRUE(subsystem.has_value());
+  ASSERT_EQ(1, subsystem->processes.size());
+  EXPECT_EQ(pid, subsystem->processes[0].pid);
+
+  client.Close();
+  combined.Signal(SIGTERM);
+  ASSERT_EQ(kStopped, combined.WaitForNotify(10s));
+  ASSERT_EQ(0, combined.WaitForExit(10s));
+  ASSERT_TRUE(WaitFor([&] { return ::kill(pid, 0) != 0; }, 5s));
 }
 
 // A server that is killed can't remove its socket names, which mustn't stop

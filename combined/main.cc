@@ -187,13 +187,13 @@ int main(int argc, char **argv) {
     exit(1);
   }
   adastra::StartupMark("capcom");
-  if (absl::Status status = flight->Start(); !status.ok()) {
-    std::cerr << "Failed to start Flight Director: " << status.ToString()
-              << std::endl;
-    exit(1);
-  }
-  adastra::StartupMark("flight_start");
 
+  // Start early boot before Flight Director so that its processes are
+  // launched first.  The coroutines do not run until the scheduler does,
+  // but scheduling them first also keeps them ahead of Flight Director's
+  // autostarted subsystems.  Processes shared with Flight Director must
+  // be daemons in both configs; whichever starts first then wins and the
+  // other reuses the running process.
   std::unique_ptr<adastra::early_boot::EarlyBoot> early_boot;
   if (std::string config = absl::GetFlag(FLAGS_early_boot_config);
       !config.empty()) {
@@ -210,6 +210,14 @@ int main(int argc, char **argv) {
     }
     g_early_boot = early_boot.get();
   }
+  adastra::StartupMark("early_boot");
+
+  if (absl::Status status = flight->Start(); !status.ok()) {
+    std::cerr << "Failed to start Flight Director: " << status.ToString()
+              << std::endl;
+    exit(1);
+  }
+  adastra::StartupMark("flight_start");
 
   scheduler.Run();
 
