@@ -20,7 +20,7 @@ void HelpWindow::WaitForUser(co::Coroutine *c) {
       c);
 }
 
-FDOApplication::FDOApplication(const toolbelt::InetAddress &flight_addr,
+FDOApplication::FDOApplication(const toolbelt::SocketAddress &flight_addr,
                                const std::string &subspace_socket)
     : Application(50, 166), subspace_socket_(subspace_socket),
       flight_addr_(flight_addr), event_mux_(*this, flight_addr_) {}

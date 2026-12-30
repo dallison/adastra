@@ -28,7 +28,7 @@ class ClientHandler : public common::TCPClientHandler<flight::proto::Request,
                                                       flight::proto::Response,
                                                       adastra::proto::Event> {
 public:
-  ClientHandler(FlightDirector &flight, toolbelt::TCPSocket socket);
+  ClientHandler(FlightDirector &flight, StreamSocket socket);
   ~ClientHandler();
 
   absl::Status SendSubsystemStatusEvent(Subsystem *subsystem);

@@ -15,7 +15,7 @@
 
 namespace adastra::stagezero {
 
-  ClientHandler::ClientHandler(StageZero &stagezero, toolbelt::TCPSocket socket)
+  ClientHandler::ClientHandler(StageZero &stagezero, StreamSocket socket)
       : TCPClientHandler(stagezero.logger_, std::move(socket)), stagezero_(stagezero) {}
 
 SymbolTable *ClientHandler::GetGlobalSymbols() const {
@@ -152,7 +152,7 @@ absl::Status ClientHandler::HandleMessage(const control::Request &req,
 void ClientHandler::HandleInit(const control::InitRequest &req,
                                control::InitResponse *response,
                                co::Coroutine *c) {
-  absl::StatusOr<int> s =
+  absl::StatusOr<toolbelt::SocketAddress> s =
       Init(req.client_name(), req.event_mask(),
            [this]() -> absl::Status { return SendConnectEvent(); }, c);
   if (!s.ok()) {
@@ -160,7 +160,7 @@ void ClientHandler::HandleInit(const control::InitRequest &req,
     return;
   }
   stagezero_.compute_ = req.compute();
-  response->set_event_port(*s);
+  SetEventChannel(*s, response);
   // Add a "compute" global symbol.
   stagezero_.global_symbols_.AddSymbol("compute", req.compute(), false);
 }

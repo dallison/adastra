@@ -11,7 +11,7 @@ namespace adastra::capcom {
 
 struct Compute {
   std::string name;
-  toolbelt::InetAddress addr;
+  toolbelt::SocketAddress addr;
 
   // The set of cgroups that are assigned to this compute.  This is an ordered
   // map that owns the cgroups.  The ordering is necessary for topological

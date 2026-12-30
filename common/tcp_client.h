@@ -9,20 +9,25 @@
 #include "absl/status/statusor.h"
 #include "co/coroutine.h"
 #include "common/coroutine_mutex.h"
+#include "common/stream_socket.h"
 #include "toolbelt/sockets.h"
 #include <memory>
 
 namespace adastra {
 
+// A client that connects to a server using TCP or, despite the name, a Unix
+// socket.
 template <typename Request, typename Response, typename Event> class TCPClient {
 public:
   TCPClient(co::Coroutine *co = nullptr) : co_(co) {}
   ~TCPClient() = default;
 
+  // The address must last until this returns, as it is used after waiting.
   absl::Status
-  Init(toolbelt::InetAddress addr, const std::string &name,
+  Init(const toolbelt::SocketAddress &addr, const std::string &name,
        std::function<void(Request &)> fill_request,
-       std::function<absl::StatusOr<int>(const Response &)> parse_response,
+       std::function<absl::StatusOr<toolbelt::SocketAddress>(const Response &)>
+           parse_response,
        co::Coroutine *c = nullptr);
 
   toolbelt::FileDescriptor GetEventFd() const {
@@ -59,33 +64,31 @@ protected:
 
   std::string name_ = "";
   co::Coroutine *co_;
-  toolbelt::TCPSocket command_socket_;
+  StreamSocket command_socket_;
   // Coroutines sharing a client wait on the same command socket, so only one
   // of them may have a request outstanding or it might read another's
   // response.
   CoroutineMutex command_mutex_;
 
-  toolbelt::TCPSocket event_socket_;
+  StreamSocket event_socket_;
   char event_buffer_[kMaxMessageSize];
 };
 
 template <typename Request, typename Response, typename Event>
 absl::Status TCPClient<Request, Response, Event>::Init(
-    toolbelt::InetAddress addr, const std::string &name,
+    const toolbelt::SocketAddress &addr, const std::string &name,
     std::function<void(Request &)> fill_request,
-    std::function<absl::StatusOr<int>(const Response &)> parse_response,
+    std::function<absl::StatusOr<toolbelt::SocketAddress>(const Response &)>
+        parse_response,
     co::Coroutine *c) {
   if (c == nullptr) {
     c = co_;
   }
-  absl::Status status = command_socket_.Connect(addr);
-  if (!status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> command_socket = StreamSocket::Connect(addr);
+  if (!command_socket.ok()) {
+    return command_socket.status();
   }
-
-  if (absl::Status status = command_socket_.SetCloseOnExec(); !status.ok()) {
-    return status;
-  }
+  command_socket_ = std::move(*command_socket);
 
   name_ = name;
 
@@ -93,26 +96,21 @@ absl::Status TCPClient<Request, Response, Event>::Init(
   fill_request(req);
 
   Response resp;
-  status = SendRequestReceiveResponse(req, resp, c);
+  absl::Status status = SendRequestReceiveResponse(req, resp, c);
   if (!status.ok()) {
     return absl::InternalError(
         absl::StrFormat("Failed to send command: %s", status.ToString()));
   }
 
-  absl::StatusOr<int> event_port = parse_response(resp);
-  if (!event_port.ok()) {
-    return event_port.status();
+  absl::StatusOr<toolbelt::SocketAddress> event_addr = parse_response(resp);
+  if (!event_addr.ok()) {
+    return event_addr.status();
   }
-  toolbelt::InetAddress event_addr = addr;
-  event_addr.SetPort(*event_port);
-
-  if (absl::Status status = event_socket_.Connect(event_addr); !status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> event_socket = StreamSocket::Connect(*event_addr);
+  if (!event_socket.ok()) {
+    return event_socket.status();
   }
-
-  if (absl::Status status = event_socket_.SetCloseOnExec(); !status.ok()) {
-    return status;
-  }
+  event_socket_ = std::move(*event_socket);
 
   return absl::OkStatus();
 }

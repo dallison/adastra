@@ -9,7 +9,7 @@
 
 namespace adastra::stagezero {
 
-absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
+absl::Status Client::Init(toolbelt::SocketAddress addr, const std::string &name,
                           int event_mask, const std::string &compute,
                           co::Coroutine *co) {
   compute_ = compute;
@@ -20,13 +20,14 @@ absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
     init->set_event_mask(event_mask);
   };
 
-  auto parse_init = [](const control::Response &resp) -> absl::StatusOr<int> {
+  auto parse_init = [&addr](const control::Response &resp)
+      -> absl::StatusOr<toolbelt::SocketAddress> {
     auto init_resp = resp.init();
     if (!init_resp.error().empty()) {
       return absl::InternalError(absl::StrFormat(
           "Failed to initialize client connection: %s", init_resp.error()));
     }
-    return init_resp.event_port();
+    return GetEventChannel(addr, init_resp);
   };
 
   return TCPClient::Init(addr, name, fill_init, parse_init, co);

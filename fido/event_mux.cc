@@ -3,7 +3,7 @@
 
 namespace adastra::fido {
 
-EventMux::EventMux(retro::Application &app, toolbelt::InetAddress flight_addr)
+EventMux::EventMux(retro::Application &app, toolbelt::SocketAddress flight_addr)
     : app_(app), flight_addr_(flight_addr) {}
 
 void EventMux::Init() {

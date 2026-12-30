@@ -48,18 +48,29 @@ void WriteFile(const std::filesystem::path &path, const std::string &text) {
   std::ofstream(path) << text;
 }
 
+// Whether the servers use Unix sockets or TCP.
+enum class Transport { kUnix, kTCP };
+
+// Short, as TEST_TMPDIR can be too long for a socket name.
+std::string SocketPrefix() {
+  return absl::StrFormat("/tmp/combined_test.%d", ::getpid());
+}
+
 // A Flight Director config with one subsystem that is started automatically
 // and one that isn't.  The cgroup and variable are sent to StageZero when
 // Capcom connects to it.
-std::filesystem::path WriteConfig() {
+std::filesystem::path WriteConfig(Transport transport) {
   std::filesystem::path root =
       std::filesystem::path(getenv("TEST_TMPDIR")) / "flight";
   std::filesystem::remove_all(root);
+  std::string address =
+      transport == Transport::kUnix
+          ? absl::StrFormat("unix_socket: \"%s.stagezero\"", SocketPrefix())
+          : absl::StrFormat("ip_addr: \"127.0.0.1\" port: %d", kStageZeroPort);
   WriteFile(root / "computes.pb.txt", absl::StrFormat(R"(
 compute {
   name: "localhost"
-  ip_addr: "127.0.0.1"
-  port: %d
+  %s
   cgroups {
     name: "combined_test"
   }
@@ -69,7 +80,7 @@ var {
   value: "foo"
 }
 )",
-                                                      kStageZeroPort));
+                                                      address));
   for (const char *name : {"autoloop", "loop"}) {
     WriteFile(root / absl::StrFormat("%s.pb.txt", name),
               absl::StrFormat(R"(
@@ -99,9 +110,20 @@ public:
     if (notify_ != -1) {
       ::close(notify_);
     }
+    // A server that is killed leaves these behind on some systems.
+    std::vector<std::filesystem::path> sockets;
+    for (auto &entry : std::filesystem::directory_iterator("/tmp")) {
+      if (entry.path().string().rfind(SocketPrefix(), 0) == 0) {
+        sockets.push_back(entry.path());
+      }
+    }
+    for (auto &path : sockets) {
+      std::error_code error;
+      std::filesystem::remove(path, error);
+    }
   }
 
-  bool Start(const std::filesystem::path &config_root) {
+  bool Start(const std::filesystem::path &config_root, Transport transport) {
     int notify[2];
     if (::pipe(notify) != 0) {
       return false;
@@ -111,6 +133,8 @@ public:
         absl::StrFormat("--stagezero_port=%d", kStageZeroPort),
         absl::StrFormat("--capcom_port=%d", kCapcomPort),
         absl::StrFormat("--flight_port=%d", kFlightPort),
+        absl::StrFormat("--socket_prefix=%s",
+                        transport == Transport::kUnix ? SocketPrefix() : ""),
         absl::StrFormat("--config_root_dir=%s", config_root.string()),
         absl::StrFormat("--notify_fd=%d", notify[1]),
         absl::StrFormat("--capcom_log_file=%s/capcom.pb", getenv("TEST_TMPDIR")),
@@ -193,16 +217,25 @@ bool IsOnline(adastra::flight::client::Client &client,
          s->oper_state == adastra::OperState::kOnline;
 }
 
-TEST(CombinedTest, RunsSubsystemsAndStops) {
+class CombinedTest : public testing::TestWithParam<Transport> {};
+
+TEST_P(CombinedTest, RunsSubsystemsAndStops) {
   Combined combined;
-  ASSERT_TRUE(combined.Start(WriteConfig()));
+  ASSERT_TRUE(combined.Start(WriteConfig(GetParam()), GetParam()));
   ASSERT_EQ(kReady, combined.WaitForNotify(10s));
 
   adastra::flight::client::Client client;
-  ASSERT_TRUE(client
-                  .Init(toolbelt::InetAddress("127.0.0.1", kFlightPort),
-                        "combined_test")
-                  .ok());
+  toolbelt::SocketAddress tcp_addr =
+      toolbelt::InetAddress("127.0.0.1", kFlightPort);
+  toolbelt::SocketAddress unix_addr = SocketPrefix() + ".flight";
+  bool use_unix = GetParam() == Transport::kUnix;
+  absl::Status init =
+      client.Init(use_unix ? unix_addr : tcp_addr, "combined_test");
+  ASSERT_TRUE(init.ok()) << init;
+
+  // It only listens on one of them.
+  adastra::flight::client::Client other;
+  ASSERT_FALSE(other.Init(use_unix ? tcp_addr : unix_addr, "other").ok());
 
   ASSERT_TRUE(WaitFor([&] { return IsOnline(client, "autoloop"); }, 10s));
 
@@ -230,6 +263,45 @@ TEST(CombinedTest, RunsSubsystemsAndStops) {
 
   // Stopping StageZero kills the processes it started.
   ASSERT_TRUE(WaitFor([&] { return ::kill(pids[0], 0) != 0; }, 5s));
+
+  // The servers remove their socket names if they are in the filesystem.
+  for (const char *suffix : {".stagezero", ".capcom", ".flight"}) {
+    EXPECT_FALSE(std::filesystem::exists(SocketPrefix() + suffix)) << suffix;
+  }
 }
+
+// A server that is killed can't remove its socket names, which mustn't stop
+// the next one from starting.
+TEST(CombinedUnixTest, RestartsAfterBeingKilled) {
+  std::filesystem::path config = WriteConfig(Transport::kUnix);
+  Combined killed;
+  ASSERT_TRUE(killed.Start(config, Transport::kUnix));
+  ASSERT_EQ(kReady, killed.WaitForNotify(10s));
+  killed.Signal(SIGKILL);
+  ASSERT_TRUE(killed.WaitForExit(5s).has_value());
+
+  Combined combined;
+  ASSERT_TRUE(combined.Start(config, Transport::kUnix));
+  ASSERT_EQ(kReady, combined.WaitForNotify(10s));
+
+  // A second one can't take over from one that is running.
+  Combined second;
+  ASSERT_TRUE(second.Start(config, Transport::kUnix));
+  ASSERT_EQ(1, second.WaitForExit(10s));
+
+  adastra::flight::client::Client client;
+  absl::Status status = client.Init(SocketPrefix() + ".flight", "test");
+  ASSERT_TRUE(status.ok()) << status;
+  client.Close();
+  combined.Signal(SIGTERM);
+  ASSERT_EQ(0, combined.WaitForExit(10s));
+}
+
+INSTANTIATE_TEST_SUITE_P(Transports, CombinedTest,
+                         testing::Values(Transport::kUnix, Transport::kTCP),
+                         [](const auto &info) {
+                           return info.param == Transport::kUnix ? "Unix"
+                                                                 : "TCP";
+                         });
 
 } // namespace
