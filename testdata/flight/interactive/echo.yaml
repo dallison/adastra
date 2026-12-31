@@ -1,0 +1,12 @@
+subsystem:
+  - name: echoraw
+    static_process:
+      - name: echoraw
+        executable: "${runfiles_dir}/_main/testdata/${name}"
+        interactive: true
+        options:
+          notify: true
+          startup_timeout_secs: 2
+
+interface:
+  - echoraw
