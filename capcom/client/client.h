@@ -159,11 +159,11 @@ public:
         mode_(mode) {}
   ~Client() = default;
 
-  absl::Status Init(toolbelt::InetAddress addr, const std::string &name,
+  absl::Status Init(toolbelt::SocketAddress addr, const std::string &name,
                     int event_mask, co::Coroutine *c = nullptr);
 
   absl::Status AddCompute(const std::string &name,
-                          const toolbelt::InetAddress &addr,
+                          const toolbelt::SocketAddress &addr,
                           ComputeConnectionPolicy connection_policy =
                               ComputeConnectionPolicy::kDynamic,
                           const std::vector<Cgroup> &cgroups = {},

@@ -26,7 +26,7 @@ class ClientHandler
     : public common::TCPClientHandler<proto::Request, proto::Response,
                                       adastra::proto::Event> {
 public:
-  ClientHandler(Capcom &capcom, toolbelt::TCPSocket socket, uint32_t id);
+  ClientHandler(Capcom &capcom, StreamSocket socket, uint32_t id);
   ~ClientHandler();
 
   absl::Status SendSubsystemStatusEvent(Subsystem *subsystem);

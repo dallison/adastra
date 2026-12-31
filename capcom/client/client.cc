@@ -7,7 +7,7 @@
 
 namespace adastra::capcom::client {
 
-absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
+absl::Status Client::Init(toolbelt::SocketAddress addr, const std::string &name,
                           int event_mask, co::Coroutine *co) {
   auto fill_init = [name, event_mask](capcom::proto::Request &req) {
     auto init = req.mutable_init();
@@ -16,13 +16,14 @@ absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
   };
 
   auto parse_init =
-      [](const capcom::proto::Response &resp) -> absl::StatusOr<int> {
+      [&addr](const capcom::proto::Response &resp)
+      -> absl::StatusOr<toolbelt::SocketAddress> {
     auto init_resp = resp.init();
     if (!init_resp.error().empty()) {
       return absl::InternalError(absl::StrFormat(
           "Failed to initialize client connection: %s", init_resp.error()));
     }
-    return init_resp.event_port();
+    return GetEventChannel(addr, init_resp);
   };
 
   return TCPClient::Init(addr, name, fill_init, parse_init, co);
@@ -42,7 +43,7 @@ absl::StatusOr<std::shared_ptr<Event>> Client::ReadEvent(co::Coroutine *c) {
 }
 
 absl::Status Client::AddCompute(const std::string &name,
-                                const toolbelt::InetAddress &addr,
+                                const toolbelt::SocketAddress &addr,
                                 ComputeConnectionPolicy connection_policy,
                                 const std::vector<Cgroup> &cgroups,
                                 co::Coroutine *c) {
@@ -53,9 +54,20 @@ absl::Status Client::AddCompute(const std::string &name,
   auto add = req.mutable_add_compute();
   auto compute = add->mutable_compute();
   compute->set_name(name);
-  in_addr ip_addr = addr.IpAddress();
-  compute->set_ip_addr(&ip_addr, sizeof(ip_addr));
-  compute->set_port(addr.Port());
+  switch (addr.Type()) {
+  case toolbelt::SocketAddress::kAddressInet: {
+    in_addr ip_addr = addr.GetInetAddress().IpAddress();
+    compute->set_ip_addr(&ip_addr, sizeof(ip_addr));
+    compute->set_port(addr.Port());
+    break;
+  }
+  case toolbelt::SocketAddress::kAddressUnix:
+    compute->set_unix_socket(addr.GetUnixAddress());
+    break;
+  default:
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Address of compute %s must be TCP or Unix", name));
+  }
   switch (connection_policy) {
   case ComputeConnectionPolicy::kDynamic:
     add->set_connection_policy(

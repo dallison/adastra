@@ -45,7 +45,7 @@ public:
 
 class StageZeroCommand {
 public:
-  StageZeroCommand(toolbelt::InetAddress flight_addr);
+  StageZeroCommand(toolbelt::SocketAddress flight_addr);
 
   void Connect();
   void Run(int argc, char **argv);
@@ -57,7 +57,7 @@ private:
   void AddCommand(std::unique_ptr<Command> cmd);
 
   
-  toolbelt::InetAddress stagezero_addr_;
+  toolbelt::SocketAddress stagezero_addr_;
   absl::flat_hash_map<std::string, std::unique_ptr<Command>> commands_;
   std::unique_ptr<Client> client_;
 };

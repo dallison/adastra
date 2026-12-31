@@ -39,7 +39,7 @@ public:
 
 class FDOApplication : public retro::Application {
 public:
-  FDOApplication(const toolbelt::InetAddress &flight_addr,
+  FDOApplication(const toolbelt::SocketAddress &flight_addr,
                  const std::string &subspace_socket);
   ~FDOApplication() = default;
 
@@ -56,7 +56,7 @@ private:
 
   std::string subspace_socket_;
 
-  toolbelt::InetAddress flight_addr_;
+  toolbelt::SocketAddress flight_addr_;
   EventMux event_mux_;
   std::unique_ptr<SubsystemsWindow> subsystems_;
   std::unique_ptr<ProcessesWindow> processes_;

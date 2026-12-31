@@ -12,6 +12,7 @@
 #include "capcom/client_handler.h"
 #include "capcom/subsystem.h"
 #include "common/cgroup.h"
+#include "common/stream_socket.h"
 #include "common/event.h"
 #include "common/parameters.h"
 #include "common/vars.h"
@@ -19,7 +20,6 @@
 #include "stagezero/client/client.h"
 #include "stagezero/symbols.h"
 #include "toolbelt/logging.h"
-#include "toolbelt/pipe.h"
 #include "toolbelt/sockets.h"
 #include "toolbelt/triggerfd.h"
 
@@ -37,8 +37,8 @@ class ClientHandler;
 
 class Capcom {
 public:
-  Capcom(co::CoroutineScheduler &scheduler, toolbelt::InetAddress addr,
-         bool log_to_output, int local_stagezero_port,
+  Capcom(co::CoroutineScheduler &scheduler, toolbelt::SocketAddress addr,
+         bool log_to_output, toolbelt::SocketAddress local_stagezero_addr,
          std::string log_file_name = "", std::string log_level = "",
          bool test_mode = false, int notify_fd = -1,
          bool log_process_output = true);
@@ -74,7 +74,7 @@ private:
   friend class Subsystem;
   friend class Process;
 
-  absl::Status HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+  absl::Status HandleIncomingConnection(StreamSocket &listen_socket,
                                         co::Coroutine *c);
 
   void AddCoroutine(std::unique_ptr<co::Coroutine> c) {
@@ -90,8 +90,7 @@ private:
   // False after the client handler has exited. A start that is still queued
   // must not record that client as holding the subsystem.
   bool ClientConnected(uint32_t client_id) const;
-  void ListenerCoroutine(toolbelt::TCPSocket &listen_socket, co::Coroutine *c);
-  void LoggerCoroutine(co::Coroutine *c);
+  void ListenerCoroutine(StreamSocket &listen_socket, co::Coroutine *c);
   void LoggerFlushCoroutine(co::Coroutine *c);
   void FlushLogs();
   void ConnectStaticUmbilical(std::shared_ptr<Compute> compute,
@@ -306,8 +305,8 @@ private:
 
 private:
   co::CoroutineScheduler &co_scheduler_;
-  toolbelt::InetAddress addr_;
-  toolbelt::TCPSocket listen_socket_;
+  toolbelt::SocketAddress addr_;
+  StreamSocket listen_socket_;
   bool log_to_output_;
   bool test_mode_;
   toolbelt::FileDescriptor notify_fd_;
@@ -328,9 +327,8 @@ private:
 
   BitSet client_ids_;
 
-  // Pipe for the logger messages.  Carries serialized log message messages.
-  toolbelt::Pipe log_pipe_;
-  std::map<uint64_t, std::shared_ptr<adastra::proto::LogMessage>> log_buffer_;
+  std::multimap<uint64_t, std::shared_ptr<adastra::proto::LogMessage>>
+      log_buffer_;
   // Triggered when log_buffer_ becomes non-empty, so that the flusher sleeps
   // while there is nothing to log.
   toolbelt::TriggerFd log_flush_trigger_;

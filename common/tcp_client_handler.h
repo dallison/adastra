@@ -7,6 +7,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "common/event.h"
+#include "common/stream_socket.h"
 #include "toolbelt/hexdump.h"
 #include "toolbelt/logging.h"
 #include "toolbelt/sockets.h"
@@ -20,12 +21,12 @@
 namespace adastra::common {
 
 // This is a generalized client handler that handles clients over
-// TCP connections.  It supports commands and events.
+// TCP or Unix socket connections.  It supports commands and events.
 template <typename Request, typename Response, typename Event>
 class TCPClientHandler : public std::enable_shared_from_this<
                              TCPClientHandler<Request, Response, Event>> {
 public:
-  TCPClientHandler(toolbelt::Logger &logger, toolbelt::TCPSocket socket)
+  TCPClientHandler(toolbelt::Logger &logger, StreamSocket socket)
       : logger_(logger), command_socket_(std::move(socket)) {
     if (absl::Status status = stop_trigger_.Open(); !status.ok()) {
       std::cerr << "Failed to open stop trigger: " << status << std::endl;
@@ -63,8 +64,8 @@ public:
 
   char *GetEventBuffer() { return event_buffer_; }
 
-  toolbelt::TCPSocket &GetEventSocket() { return event_socket_; }
-  void SetEventSocket(toolbelt::TCPSocket socket) {
+  StreamSocket &GetEventSocket() { return event_socket_; }
+  void SetEventSocket(StreamSocket socket) {
     event_socket_ = std::move(socket);
   }
 
@@ -100,13 +101,13 @@ protected:
   virtual absl::Status HandleMessage(const Request &req, Response &resp,
                                      co::Coroutine *c) = 0;
 
-  // Init the client and return the port number for the event channel.
+  // Init the client and return the address of the event channel.
   // The ready callback will be called when the event channel is open.  This
   // is to allow a derived class to do something when the connections to
   // a client are all stable.
-  absl::StatusOr<int> Init(const std::string &client_name, int event_mask,
-                           std::function<absl::Status()> ready,
-                           co::Coroutine *c);
+  absl::StatusOr<toolbelt::SocketAddress>
+  Init(const std::string &client_name, int event_mask,
+       std::function<absl::Status()> ready, co::Coroutine *c);
 
   // Coroutine spawned by Init to send events in the order queued by
   // QueueEvent.
@@ -114,11 +115,11 @@ protected:
 
   toolbelt::Logger& logger_;
 
-  toolbelt::TCPSocket command_socket_;
+  StreamSocket command_socket_;
   std::string client_name_ = "unknown";
 
   char event_buffer_[kMaxMessageSize];
-  toolbelt::TCPSocket event_socket_;
+  StreamSocket event_socket_;
 
   std::list<std::shared_ptr<Event>> events_;
   toolbelt::TriggerFd stop_trigger_;
@@ -182,27 +183,20 @@ inline void TCPClientHandler<Request, Response, Event>::Run(co::Coroutine *c) {
 }
 
 template <typename Request, typename Response, typename Event>
-inline absl::StatusOr<int> TCPClientHandler<Request, Response, Event>::Init(
+inline absl::StatusOr<toolbelt::SocketAddress>
+TCPClientHandler<Request, Response, Event>::Init(
     const std::string &client_name, int event_mask,
     std::function<absl::Status()> ready, co::Coroutine *c) {
   client_name_ = client_name;
   event_mask_ = event_mask;
 
-  // Event channel is an ephemeral port.
-  toolbelt::InetAddress event_channel_addr = command_socket_.BoundAddress();
-  event_channel_addr.SetPort(0);
-
   // Open listen socket.
-  toolbelt::TCPSocket listen_socket;
-  if (absl::Status status = listen_socket.SetCloseOnExec(); !status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> listener = StreamSocket::Listen(
+      EventChannelListenAddress(command_socket_.BoundAddress()));
+  if (!listener.ok()) {
+    return listener.status();
   }
-
-  if (absl::Status status = listen_socket.Bind(event_channel_addr, true);
-      !status.ok()) {
-    return status;
-  }
-  int event_port = listen_socket.BoundAddress().Port();
+  toolbelt::SocketAddress event_addr = listener->BoundAddress();
   if (absl::Status status = stop_trigger_.Open(); !status.ok()) {
     return status;
   }
@@ -215,9 +209,11 @@ inline absl::StatusOr<int> TCPClientHandler<Request, Response, Event>::Init(
       GetScheduler(),
       [
         client = this->shared_from_this(),
-        listen_socket = std::move(listen_socket), ready = std::move(ready)
+        listen_socket = std::move(*listener), ready = std::move(ready)
       ](co::Coroutine * c2) mutable {
-        absl::StatusOr socket = listen_socket.Accept(c2);
+        absl::StatusOr<StreamSocket> socket = listen_socket.Accept(c2);
+        // Only this client uses the name.
+        listen_socket.Unlink();
         if (!socket.ok()) {
           client->GetLogger().Log(toolbelt::LogLevel::kError,
                                   "Failed to open event channel: %s",
@@ -225,13 +221,6 @@ inline absl::StatusOr<int> TCPClientHandler<Request, Response, Event>::Init(
           return;
         }
 
-        if (absl::Status status = socket->SetCloseOnExec(); !status.ok()) {
-          client->GetLogger().Log(
-              toolbelt::LogLevel::kError,
-              "Failed to set close-on-exec on event channel: %s",
-              socket.status().ToString().c_str());
-          return;
-        }
         client->SetEventSocket(std::move(*socket));
         client->GetLogger().Log(toolbelt::LogLevel::kDebug,
                                 "Event channel open");
@@ -250,7 +239,7 @@ inline absl::StatusOr<int> TCPClientHandler<Request, Response, Event>::Init(
         }
       },
       absl::StrFormat("ClientHandler/event_acceptor.%s", GetClientName())));
-  return event_port;
+  return event_addr;
 }
 
 template <typename Request, typename Response, typename Event>

@@ -5,13 +5,15 @@
 
 // Runs StageZero, Capcom and Flight Director in one single-threaded process
 // on one coroutine scheduler, for systems that don't need them separate.  They
-// still talk to each other, and to outside clients, over their usual TCP
-// ports.
+// still talk to each other, and to outside clients, over sockets.  These are
+// Unix sockets unless --socket_prefix is empty, so nothing here depends on the
+// network, which might be run by a process that StageZero launches.
 
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
 #include "capcom/capcom.h"
 #include "co/coroutine.h"
+#include "common/stream_socket.h"
 #include "common/startup_profile.h"
 #include "early_boot/early_boot.h"
 #include "flight/flight_director.h"
@@ -38,11 +40,14 @@ ABSL_FLAG(int, stagezero_port, 6522, "StageZero TCP listening port");
 ABSL_FLAG(int, capcom_port, 6523, "Capcom TCP listening port");
 ABSL_FLAG(int, flight_port, 6524, "Flight Director TCP listening port");
 #endif
+ABSL_FLAG(std::string, socket_prefix, adastra::kDefaultSocketPrefix,
+          "Listen on Unix sockets with this prefix followed by .stagezero, "
+          ".capcom and .flight.  If empty, listen on the TCP ports instead");
 ABSL_FLAG(int, notify_fd, -1,
           "Notification file descriptor.  Written with 1 once Flight Director "
           "has connected to Capcom and 2 once everything has stopped");
 ABSL_FLAG(std::string, listen_address, "",
-          "IP Address or hostname to listen on");
+          "IP Address or hostname to listen on if using TCP");
 ABSL_FLAG(bool, silent, false, "Don't log messages to output");
 ABSL_FLAG(std::string, log_level, "info",
           "Log level (verbose, debug, info, warning, error)");
@@ -87,14 +92,26 @@ static void Signal(int sig) {
   raise(sig);
 }
 
-static toolbelt::InetAddress ListenAddress(const std::string &addr, int port) {
+// The address for a server to listen on.
+static toolbelt::SocketAddress ListenAddress(const std::string &suffix,
+                                             int port) {
+  if (std::string prefix = absl::GetFlag(FLAGS_socket_prefix);
+      !prefix.empty()) {
+    return prefix + suffix;
+  }
+  std::string addr = absl::GetFlag(FLAGS_listen_address);
   return addr.empty() ? toolbelt::InetAddress::AnyAddress(port)
                       : toolbelt::InetAddress(addr, port);
 }
 
-// The address to connect to a server listening on ListenAddress(addr, port).
-static toolbelt::InetAddress ConnectAddress(const std::string &addr,
-                                            int port) {
+// The address to connect to a server listening on ListenAddress(suffix, port).
+static toolbelt::SocketAddress ConnectAddress(const std::string &suffix,
+                                              int port) {
+  if (std::string prefix = absl::GetFlag(FLAGS_socket_prefix);
+      !prefix.empty()) {
+    return prefix + suffix;
+  }
+  std::string addr = absl::GetFlag(FLAGS_listen_address);
   return addr.empty() ? toolbelt::InetAddress("127.0.0.1", port)
                       : toolbelt::InetAddress(addr, port);
 }
@@ -123,7 +140,6 @@ int main(int argc, char **argv) {
   co::CoroutineScheduler scheduler;
   g_scheduler = &scheduler;
 
-  std::string listen_addr = absl::GetFlag(FLAGS_listen_address);
   int stagezero_port = absl::GetFlag(FLAGS_stagezero_port);
   int capcom_port = absl::GetFlag(FLAGS_capcom_port);
   bool log_to_output = !absl::GetFlag(FLAGS_silent);
@@ -132,18 +148,25 @@ int main(int argc, char **argv) {
   // Only Flight Director gets the notify fd as it is the last to be ready,
   // and it is shut down last.
   auto stagezero = std::make_unique<adastra::stagezero::StageZero>(
-      scheduler, ListenAddress(listen_addr, stagezero_port), log_to_output,
+      scheduler,
+      ListenAddress(adastra::kStageZeroSocketSuffix, stagezero_port),
+      log_to_output,
       absl::GetFlag(FLAGS_logdir), log_level, absl::GetFlag(FLAGS_runfiles_dir));
 
   auto capcom = std::make_unique<adastra::capcom::Capcom>(
-      scheduler, ListenAddress(listen_addr, capcom_port), log_to_output,
-      stagezero_port, absl::GetFlag(FLAGS_capcom_log_file), log_level,
+      scheduler, ListenAddress(adastra::kCapcomSocketSuffix, capcom_port),
+      log_to_output,
+      ConnectAddress(adastra::kStageZeroSocketSuffix, stagezero_port),
+      absl::GetFlag(FLAGS_capcom_log_file), log_level,
       absl::GetFlag(FLAGS_test_mode), /*notify_fd=*/-1,
       absl::GetFlag(FLAGS_log_process_output));
 
   auto flight = std::make_unique<adastra::flight::FlightDirector>(
-      scheduler, ListenAddress(listen_addr, absl::GetFlag(FLAGS_flight_port)),
-      ConnectAddress(listen_addr, capcom_port), root_dir, log_level,
+      scheduler,
+      ListenAddress(adastra::kFlightSocketSuffix,
+                    absl::GetFlag(FLAGS_flight_port)),
+      ConnectAddress(adastra::kCapcomSocketSuffix, capcom_port), root_dir,
+      log_level,
       log_to_output, absl::GetFlag(FLAGS_notify_fd));
   adastra::StartupMark("construct");
 
@@ -164,19 +187,20 @@ int main(int argc, char **argv) {
     exit(1);
   }
   adastra::StartupMark("capcom");
-  if (absl::Status status = flight->Start(); !status.ok()) {
-    std::cerr << "Failed to start Flight Director: " << status.ToString()
-              << std::endl;
-    exit(1);
-  }
-  adastra::StartupMark("flight_start");
 
+  // Start early boot before Flight Director so that its processes are
+  // launched first.  The coroutines do not run until the scheduler does,
+  // but scheduling them first also keeps them ahead of Flight Director's
+  // autostarted subsystems.  Processes shared with Flight Director must
+  // be daemons in both configs; whichever starts first then wins and the
+  // other reuses the running process.
   std::unique_ptr<adastra::early_boot::EarlyBoot> early_boot;
   if (std::string config = absl::GetFlag(FLAGS_early_boot_config);
       !config.empty()) {
     early_boot = std::make_unique<adastra::early_boot::EarlyBoot>(
-        scheduler, ConnectAddress(listen_addr, stagezero_port), config,
-        "early_boot", log_level,
+        scheduler,
+        ConnectAddress(adastra::kStageZeroSocketSuffix, stagezero_port),
+        config, "early_boot", log_level,
         absl::GetFlag(FLAGS_early_boot_max_restart_delay_secs),
         [] { g_scheduler->Stop(); });
     if (absl::Status status = early_boot->Start(); !status.ok()) {
@@ -186,6 +210,14 @@ int main(int argc, char **argv) {
     }
     g_early_boot = early_boot.get();
   }
+  adastra::StartupMark("early_boot");
+
+  if (absl::Status status = flight->Start(); !status.ok()) {
+    std::cerr << "Failed to start Flight Director: " << status.ToString()
+              << std::endl;
+    exit(1);
+  }
+  adastra::StartupMark("flight_start");
 
   scheduler.Run();
 

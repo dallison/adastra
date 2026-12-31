@@ -21,7 +21,8 @@ message InitRequest {
 
 message InitResponse {
   string error = 1;
-  int32 event_port = 2;
+  int32 event_port = 2;    // If connected using TCP.
+  string event_socket = 3; // If connected using a Unix socket.
 }
 
 message AddComputeRequest {

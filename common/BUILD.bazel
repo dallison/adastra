@@ -14,6 +14,7 @@ cc_library(
         "parameters.cc",
         "startup_profile.cc",
         "stream.cc",
+        "stream_socket.cc",
         "subsystem_status.cc",
     ],
     hdrs = [
@@ -29,6 +30,7 @@ cc_library(
         "startup_profile.h",
         "states.h",
         "stream.h",
+        "stream_socket.h",
         "subsystem_status.h",
         "tcp_client.h",
         "tcp_client_handler.h",

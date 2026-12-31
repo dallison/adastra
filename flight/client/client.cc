@@ -7,7 +7,7 @@
 
 namespace adastra::flight::client {
 
-absl::Status Client::Init(toolbelt::InetAddress addr, const std::string &name,
+absl::Status Client::Init(toolbelt::SocketAddress addr, const std::string &name,
 int event_mask,
                           co::Coroutine *co) {
   auto fill_init = [name, event_mask](flight::proto::Request &req) {
@@ -17,13 +17,14 @@ int event_mask,
   };
 
   auto parse_init =
-      [](const flight::proto::Response &resp) -> absl::StatusOr<int> {
+      [&addr](const flight::proto::Response &resp)
+      -> absl::StatusOr<toolbelt::SocketAddress> {
     auto init_resp = resp.init();
     if (!init_resp.error().empty()) {
       return absl::InternalError(absl::StrFormat(
           "Failed to initialize client connection: %s", init_resp.error()));
     }
-    return init_resp.event_port();
+    return GetEventChannel(addr, init_resp);
   };
 
   return TCPClient::Init(addr, name, fill_init, parse_init, co);

@@ -10,6 +10,7 @@
 #include "absl/status/status.h"
 #include "absl/strings/str_format.h"
 #include "common/cgroup.h"
+#include "common/stream_socket.h"
 #include "common/parameters.h"
 #include "stagezero/process.h"
 #include "stagezero/symbols.h"
@@ -28,7 +29,7 @@ class ClientHandler;
 
 class StageZero {
 public:
-  StageZero(co::CoroutineScheduler &scheduler, toolbelt::InetAddress addr,
+  StageZero(co::CoroutineScheduler &scheduler, toolbelt::SocketAddress addr,
             bool log_to_output, const std::string &logdir,
             const std::string &log_level = "debug",
             const std::string &runfiles_dir = "", int notify_fd = -1,
@@ -57,7 +58,7 @@ private:
   friend class StaticProcess;
   friend class Zygote;
 
-  absl::Status HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+  absl::Status HandleIncomingConnection(StreamSocket &listen_socket,
                                         co::Coroutine *c);
 
   void AddCoroutine(std::unique_ptr<co::Coroutine> c) {
@@ -65,7 +66,7 @@ private:
   }
 
   void CloseHandler(std::shared_ptr<ClientHandler> handler);
-  void ListenerCoroutine(toolbelt::TCPSocket &listen_socket, co::Coroutine *c);
+  void ListenerCoroutine(StreamSocket &listen_socket, co::Coroutine *c);
 
   absl::Status AddProcess(std::string id, std::shared_ptr<Process> process) {
     auto [it, inserted] =
@@ -269,8 +270,8 @@ private:
                        co::Coroutine *c);
 
   co::CoroutineScheduler &co_scheduler_;
-  toolbelt::InetAddress addr_;
-  toolbelt::TCPSocket listen_socket_;
+  toolbelt::SocketAddress addr_;
+  StreamSocket listen_socket_;
   std::string runfiles_dir_;
   toolbelt::FileDescriptor notify_fd_;
   std::string compute_;

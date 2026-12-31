@@ -67,7 +67,8 @@ int main(int argc, char **argv) {
 
   auto capcom = std::make_unique<adastra::capcom::Capcom>(
       scheduler, capcom_addr, !absl::GetFlag(FLAGS_silent),
-      absl::GetFlag(FLAGS_local_stagezero_port), absl::GetFlag(FLAGS_log_file),
+      toolbelt::InetAddress("localhost",
+                            absl::GetFlag(FLAGS_local_stagezero_port)), absl::GetFlag(FLAGS_log_file),
       absl::GetFlag(FLAGS_log_level), absl::GetFlag(FLAGS_test_mode),
       absl::GetFlag(FLAGS_notify_fd), absl::GetFlag(FLAGS_log_process_output));
   g_capcom = capcom.get();

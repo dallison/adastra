@@ -9,8 +9,8 @@
 
 namespace adastra::capcom {
 
-Capcom::Capcom(co::CoroutineScheduler &scheduler, toolbelt::InetAddress addr,
-               bool log_to_output, int local_stagezero_port,
+Capcom::Capcom(co::CoroutineScheduler &scheduler, toolbelt::SocketAddress addr,
+               bool log_to_output, toolbelt::SocketAddress local_stagezero_addr,
                std::string log_file_name, std::string log_level, bool test_mode,
                int notify_fd, bool log_process_output)
     : co_scheduler_(scheduler), addr_(std::move(addr)),
@@ -19,18 +19,8 @@ Capcom::Capcom(co::CoroutineScheduler &scheduler, toolbelt::InetAddress addr,
       log_process_output_(log_process_output) {
   logger_.SetLogLevel(log_level);
   Compute lc = {.name = "<localhost>",
-                .addr =
-                    toolbelt::InetAddress("localhost", local_stagezero_port)};
+                .addr = std::move(local_stagezero_addr)};
   local_compute_ = std::make_shared<Compute>(lc);
-
-  // Create the log message pipe.
-  absl::StatusOr<toolbelt::Pipe> p = toolbelt::Pipe::Create();
-  if (!p.ok()) {
-    std::cerr << "Failed to create logging pipe: " << strerror(errno)
-              << std::endl;
-    abort();
-  }
-  log_pipe_ = std::move(*p);
 
   // Make a log file name with the current local time and data.
   if (log_file_name.empty()) {
@@ -86,15 +76,11 @@ void Capcom::CloseHandler(std::shared_ptr<ClientHandler> handler) {
 }
 
 absl::Status
-Capcom::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+Capcom::HandleIncomingConnection(StreamSocket &listen_socket,
                                  co::Coroutine *c) {
-  absl::StatusOr<toolbelt::TCPSocket> s = listen_socket.Accept(c);
+  absl::StatusOr<StreamSocket> s = listen_socket.Accept(c);
   if (!s.ok()) {
     return s.status();
-  }
-
-  if (absl::Status status = s->SetCloseOnExec(); !status.ok()) {
-    return status;
   }
 
   uint32_t client_id = client_ids_.Allocate();
@@ -125,7 +111,7 @@ Capcom::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
 // This coroutine listens for incoming client connections on the given
 // socket and spawns a handler coroutine to handle the communication with
 // the client.
-void Capcom::ListenerCoroutine(toolbelt::TCPSocket &listen_socket,
+void Capcom::ListenerCoroutine(StreamSocket &listen_socket,
                                co::Coroutine *c) {
   for (;;) {
     absl::Status status = HandleIncomingConnection(listen_socket, c);
@@ -138,17 +124,14 @@ void Capcom::ListenerCoroutine(toolbelt::TCPSocket &listen_socket,
 }
 
 void Capcom::Log(const adastra::proto::LogMessage &msg) {
-  uint64_t size = msg.ByteSizeLong();
-  // Write length prefix.
-  ssize_t n = ::write(log_pipe_.WriteFd().Fd(), &size, sizeof(size));
-  if (n <= 0) {
-    logger_.Log(toolbelt::LogLevel::kError,
-                "Failed to write to logger pipe: %s", strerror(errno));
-    return;
-  }
-  if (!msg.SerializeToFileDescriptor(log_pipe_.WriteFd().Fd())) {
-    logger_.Log(toolbelt::LogLevel::kError,
-                "Failed to serialize to logger pipe: %s", strerror(errno));
+  // Add log message to the log message buffer in timestamp order.  It is
+  // written by LoggerFlushCoroutine.  This must not wait for another coroutine
+  // as that would block the whole process.
+  bool was_empty = log_buffer_.empty();
+  log_buffer_.insert(std::make_pair(
+      msg.timestamp(), std::make_shared<adastra::proto::LogMessage>(msg)));
+  if (was_empty && log_flush_trigger_.GetPollFd().Valid()) {
+    log_flush_trigger_.Trigger();
   }
 }
 
@@ -272,39 +255,6 @@ void Capcom::DisconnectUmbilical(const std::string &compute,
       absl::StrFormat("DisconnectUmbilical.%s", compute)));
 }
 
-void Capcom::LoggerCoroutine(co::Coroutine *c) {
-  for (;;) {
-    c->Wait(log_pipe_.ReadFd().Fd());
-    uint64_t size;
-    ssize_t n = ::read(log_pipe_.ReadFd().Fd(), &size, sizeof(uint64_t));
-    if (n <= 0) {
-      std::cerr << "Failed to read log message: " << strerror(errno)
-                << std::endl;
-      return;
-    }
-    auto msg = std::make_shared<adastra::proto::LogMessage>();
-    std::vector<char> buffer(size);
-    n = ::read(log_pipe_.ReadFd().Fd(), buffer.data(), buffer.size());
-    if (n <= 0) {
-      std::cerr << "Failed to parse log message: " << strerror(errno)
-                << std::endl;
-      return;
-    }
-    if (!msg->ParseFromArray(buffer.data(), buffer.size())) {
-      std::cerr << "Failed to deserialize log message: " << strerror(errno)
-                << std::endl;
-      return;
-    }
-
-    // Add log message to the log message buffer in timestamp order.
-    bool was_empty = log_buffer_.empty();
-    log_buffer_.insert(std::make_pair(msg->timestamp(), std::move(msg)));
-    if (was_empty) {
-      log_flush_trigger_.Trigger();
-    }
-  }
-}
-
 void Capcom::FlushLogs() {
   // If there is no client wants log events, log it to the local logger.
   bool client_wants_events = false;
@@ -406,21 +356,11 @@ absl::Status Capcom::Start() {
     return status;
   }
 
-  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> listen_socket = StreamSocket::Listen(addr_);
+  if (!listen_socket.ok()) {
+    return listen_socket.status();
   }
-
-  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
-    return status;
-  }
+  listen_socket_ = std::move(*listen_socket);
 
   // Notify listener that we are ready.
   if (notify_fd_.Valid()) {
@@ -428,11 +368,7 @@ absl::Status Capcom::Start() {
     (void)::write(notify_fd_.Fd(), &val, 8);
   }
 
-  // Start the logger coroutines.
-  coroutines_.insert(std::make_unique<co::Coroutine>(
-      co_scheduler_, [this](co::Coroutine *c) { LoggerCoroutine(c); },
-      "Logger"));
-
+  // Start the logger coroutine.
   coroutines_.insert(std::make_unique<co::Coroutine>(
       co_scheduler_, [this](co::Coroutine *c) { LoggerFlushCoroutine(c); },
       "Log Flusher"));
@@ -446,6 +382,7 @@ absl::Status Capcom::Start() {
 }
 
 void Capcom::Shutdown() {
+  listen_socket_.Unlink();
   for (auto &client : client_handlers_) {
     client->FlushEvents(nullptr);
   }
