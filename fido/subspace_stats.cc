@@ -46,14 +46,18 @@ void SubspaceStatsWindow::AgerCoroutine(co::Coroutine *c) {
 
     // If we didn't receive any stats updates in 3 seconds, the channel
     // has gone away.
+    bool erased = false;
     for (auto it = channels_.begin(); it != channels_.end();) {
       if (it->second.sample_time < before_sleep) {
         channels_.erase(it++);
+        erased = true;
       } else {
         it++;
       }
     }
-    Draw();
+    if (erased) {
+      PopulateTable();
+    }
   }
 }
 
