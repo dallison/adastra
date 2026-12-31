@@ -1,0 +1,14 @@
+compute:
+  - name: localhost
+    ip_addr: "127.0.0.1"
+    port: 6522
+    cgroups:
+      - name: high
+        cpuset:
+          cpus: "0-1"
+      - name: zygote
+        cpuset:
+          cpus: "2-3"
+      - name: ipc
+        cpuset:
+          cpus: "1"
