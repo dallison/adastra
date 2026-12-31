@@ -69,6 +69,7 @@ Any file descriptor seen by a process may be redirected when it is launched.  Th
 4. **File descriptor**: redirect to/from a given file descriptor
 5. **Close**: close the file descriptor
 6. **Logger**: only for output streams, redirect the file descriptor as log messages to be sent as events
+7. **Syslog**: only for output streams, redirect the file descriptor to syslog
 
 Redirecting stdin, stdout and stderr are obvious uses for stream redireciton, but you can also do things like redirect stream 4 to a given filename.  This will make file descriptor 4 in the process point to a file.  You can also use named pipes to create a pipeline of processes if you want, although I don't see why you would want to.
 
@@ -816,9 +817,9 @@ Like all the other AdAstra components, it consists of a server process and a cli
 
 Capcom is responsible for getting the subsystems loaded up.  It takes a subsystem configuration from files on disk and loads them into Capcom on startup.  Then, when commanded through its client API or configured to do so on startup, it asks Capcom to start or start subsystems.
 
-One implementation of `flight` is provided in this software but it is by no means the only way to do it.  This implementation uses protobuf text format files to specify the subsystems and their dependencies.  Other configuration formats could easlily be used (YAML is popular for example).
+One implementation of `flight` is provided in this software but it is by no means the only way to do it.  This implementation supports both YAML (`.yaml`/`.yml`) and protobuf text format (`.pb.txt`) files to specify the subsystems and their dependencies.
 
-This implementation takes a directory tree of .pb.txt files representing subsystems and loads them all up on startup.  It forms them into a graph, checks the graph and loads it into Capcom.
+This implementation takes a directory tree of `.yaml`/`.yml` and `.pb.txt` files representing subsystems and loads them all up on startup.  It forms them into a graph, checks the graph and loads it into Capcom.
 
 ### Command line
 A command line tool that talks to `flight` is provided.  This lets you send commands to flight to start or stop subsystems, show logs, run an interactive process, etc.
@@ -830,6 +831,7 @@ The program is simple and has the following commands:
   flight run <subsystem> - run a subsystem interactively
   flight stop <subsystem> - stop a subsystem
   flight status - show status of all subsystems
+  flight show <subsystem> - show processes in a subsystem
   flight abort <subsystem> - abort all subsystems
   flight alarms - show all alarms
   flight log - show live text log
@@ -843,7 +845,7 @@ The `flight`, `fido` and `s0` commands use the combined process's Unix socket if
 
 Unix sockets can't be reached from another computer.  If that is needed, pass `--socket_prefix=` (that is, an empty prefix) to use the usual TCP ports (`--stagezero_port`, `--capcom_port` and `--flight_port`, 6522, 6523 and 6524 by default) for everything instead.
 
-Otherwise it takes the separate programs' flags, except that Capcom's `--log_file` is `--capcom_log_file`, and the addresses they use to reach each other come from the ports and `--listen_address`.  It writes 1 to `--notify_fd` once FlightDirector has connected to Capcom, and 2 once everything has stopped.
+Otherwise it takes the separate programs' flags, except that Capcom's `--log_file` is `--capcom_log_file`, and the addresses they use to reach each other come from the ports and `--listen_address`.  It writes 1 to `--notify_fd` once FlightDirector has connected to Capcom, and 2 once everything has stopped.  Passing `--early_boot_config` starts an early-boot supervisor before FlightDirector so early-boot processes launch ahead of autostarted subsystems (shared daemons are reused).
 
 As with modules, nothing in these servers may block the process; anything that waits for another server must do so through a coroutine.
 
@@ -907,6 +909,7 @@ The software is laid out as a set of directories containing the various componen
 13. **testdata**: some test data for unit tests
 14. **robot**: example robot system (see below)
 15. **combined**: StageZero, Capcom and FlightDirector in one process
+16. **early_boot**: early-boot process supervisor
 
 ## Building
 This uses `bazel`, Google's build system.  You might need to download it on your system if you don't already have it.  It's easy.
