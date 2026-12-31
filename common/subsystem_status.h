@@ -38,6 +38,7 @@ struct SubsystemStatus {
   std::vector<ProcessStatus> processes;
   int alarm_count;
   int restart_count;
+  std::vector<std::string> children;
   void ToProto(proto::SubsystemStatus *dest) const;
   absl::Status FromProto(const proto::SubsystemStatus &src);
 };

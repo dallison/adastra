@@ -51,4 +51,5 @@ message SubsystemStatus {
   repeated Process processes = 4;
   int32 alarm_count = 5; // Total subsystem alarms raised.
   int32 restart_count = 6;
+  repeated string children = 7;
 }

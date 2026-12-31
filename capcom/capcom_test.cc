@@ -537,6 +537,63 @@ TEST_F(CapcomTest, StartSimpleSubsystem) {
   ASSERT_TRUE(status.ok());
 }
 
+// The client that started a subsystem may disconnect (FlightDirector does
+// this after autostart). A different client must still be able to stop it.
+TEST_F(CapcomTest, StopAfterStarterDisconnects) {
+  {
+    adastra::capcom::client::Client starter(ClientMode::kBlocking);
+    InitClient(starter, "starter");
+    absl::Status status = starter.AddSubsystem(
+        "held", {.static_processes = {{
+                    .name = "loop",
+                    .executable = "${runfiles_dir}/_main/testdata/loop",
+                }}});
+    ASSERT_TRUE(status.ok());
+    status = starter.StartSubsystem("held");
+    ASSERT_TRUE(status.ok());
+  }
+  // Let Capcom observe the starter's disconnect and drop its hold.
+  sleep(1);
+
+  adastra::capcom::client::Client stopper(ClientMode::kNonBlocking);
+  InitClient(stopper, "stopper");
+  absl::Status status = stopper.StopSubsystem("held");
+  ASSERT_TRUE(status.ok());
+  WaitForState(stopper, "held", AdminState::kOffline, OperState::kOffline);
+
+  status = stopper.RemoveSubsystem("held", false);
+  ASSERT_TRUE(status.ok());
+}
+
+// FlightDirector's autostart client is non-blocking and is destroyed as soon
+// as the start RPC returns, before Capcom applies it. The subsystem must
+// still come online, and another client must be able to stop it.
+TEST_F(CapcomTest, StopAfterAutostartClientDrops) {
+  adastra::capcom::client::Client watcher(ClientMode::kNonBlocking);
+  InitClient(watcher, "watcher");
+  {
+    adastra::capcom::client::Client starter(ClientMode::kNonBlocking);
+    InitClient(starter, "autostart");
+    absl::Status status = starter.AddSubsystem(
+        "autostarted", {.static_processes = {{
+                           .name = "loop",
+                           .executable = "${runfiles_dir}/_main/testdata/loop",
+                       }}});
+    ASSERT_TRUE(status.ok());
+    status = starter.StartSubsystem("autostarted");
+    ASSERT_TRUE(status.ok());
+  }
+  WaitForState(watcher, "autostarted", AdminState::kOnline, OperState::kOnline);
+
+  absl::Status status = watcher.StopSubsystem("autostarted");
+  ASSERT_TRUE(status.ok());
+  WaitForState(watcher, "autostarted", AdminState::kOffline,
+               OperState::kOffline);
+
+  status = watcher.RemoveSubsystem("autostarted", false);
+  ASSERT_TRUE(status.ok());
+}
+
 TEST_F(CapcomTest, StartSimpleSubsystemTelemetry) {
   adastra::capcom::client::Client client(ClientMode::kBlocking);
   InitClient(client, "foobar1");

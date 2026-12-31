@@ -55,6 +55,13 @@ public:
                        char **argv) const override;
 };
 
+class ShowCommand : public Command {
+public:
+  ShowCommand() : Command("show") {}
+  absl::Status Execute(flight::client::Client *client, int argc,
+                       char **argv) const override;
+};
+
 class AlarmsCommand : public Command {
 public:
   AlarmsCommand() : Command("alarms") {}

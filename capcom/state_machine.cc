@@ -134,7 +134,11 @@ Subsystem::HandleAdminCommand(const Message &message,
       AdminStateName(message.state.admin), message.client_id);
 
   if (message.state.admin == AdminState::kOnline) {
-    if (message.client_id != kNoClient) {
+    // FlightDirector closes its autostart client as soon as the start
+    // requests have been accepted, which is before this message runs.
+    // Recording that client would leave a hold nothing can clear.
+    if (message.client_id != kNoClient &&
+        capcom_.ClientConnected(message.client_id)) {
       subsystem->active_clients_.Set(message.client_id);
     }
   } else {
@@ -144,12 +148,21 @@ Subsystem::HandleAdminCommand(const Message &message,
   }
 
   OperState next_state;
-  if (subsystem->active_clients_.IsEmpty()) {
+  if (subsystem->active_clients_.IsEmpty() &&
+      message.state.admin != AdminState::kOnline) {
     next_state = next_state_no_active_clients;
   } else {
+    // Online with no holders: the requester already disconnected. Still
+    // come up, and a later stop from someone else can take it down.
     next_state = next_state_active_clients;
   }
   if (next_state == subsystem->oper_state_) {
+    if (message.state.admin == AdminState::kOffline) {
+      subsystem->capcom_.Log(
+          subsystem->Name(), toolbelt::LogLevel::kInfo,
+          "Not stopping %s: another client still holds it",
+          subsystem->Name().c_str());
+    }
     // We are not changing admin states, but the parent will be expecting
     // to see an event.
     subsystem->NotifyParents();
@@ -956,6 +969,10 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
                     }
                   }
                   if (!parents_going_offline) {
+                    subsystem->capcom_.Log(
+                        subsystem->Name(), toolbelt::LogLevel::kInfo,
+                        "Not stopping %s: a parent is still online",
+                        subsystem->Name().c_str());
                     subsystem->NotifyParents();
                     return StateTransition::kStay;
                   }

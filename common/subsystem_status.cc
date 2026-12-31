@@ -55,6 +55,9 @@ void SubsystemStatus::ToProto(proto::SubsystemStatus *dest) const {
   }
   dest->set_alarm_count(this->alarm_count);
   dest->set_restart_count(this->restart_count);
+  for (auto &child : this->children) {
+    dest->add_children(child);
+  }
   for (auto &proc : this->processes) {
     auto *p = dest->add_processes();
     p->set_name(proc.name);
@@ -133,6 +136,7 @@ absl::Status SubsystemStatus::FromProto(const proto::SubsystemStatus &src) {
   }
   this->alarm_count = src.alarm_count();
   this->restart_count = src.restart_count();
+  this->children.assign(src.children().begin(), src.children().end());
 
   // Add the processes this->
   for (auto &proc : src.processes()) {
