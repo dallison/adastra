@@ -5,12 +5,14 @@
 
 #include "flight/flight_director.h"
 #include "common/startup_profile.h"
+#include "flight/yaml_parser.h"
 #include "toolbelt/hexdump.h"
 #include <cassert>
 #include <fcntl.h>
 #include <fstream>
 #include <google/protobuf/io/zero_copy_stream_impl.h>
 #include <google/protobuf/text_format.h>
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 
 #include <iostream>
@@ -256,18 +258,35 @@ absl::Status FlightDirector::LoadAllSubsystemGraphsFromDir(
 
 absl::StatusOr<std::unique_ptr<proto::SubsystemGraph>>
 FlightDirector::PreloadSubsystemGraph(const std::filesystem::path &file) {
-  toolbelt::FileDescriptor fd(open(file.c_str(), O_RDONLY));
-  if (!fd.Valid()) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to open file %s: %s", file, strerror(errno)));
-  }
-
-  google::protobuf::io::FileInputStream in(fd.Fd());
-
   auto graph = std::make_unique<flight::proto::SubsystemGraph>();
-  if (!google::protobuf::TextFormat::Parse(&in, graph.get())) {
-    return absl::InternalError(
-        absl::StrFormat("Failed to parse subsystem graph from %s", file));
+  std::string ext = absl::AsciiStrToLower(file.extension().string());
+  if (ext == ".yaml" || ext == ".yml") {
+    std::ifstream ifs(file);
+    if (!ifs.is_open()) {
+      return absl::InternalError(
+          absl::StrFormat("Failed to open file %s: %s", file, strerror(errno)));
+    }
+    std::string content((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+    if (absl::Status status = ParseYamlToProto(content, graph.get());
+        !status.ok()) {
+      return absl::InternalError(absl::StrFormat(
+          "Failed to parse YAML subsystem graph from %s: %s", file,
+          status.message()));
+    }
+  } else {
+    toolbelt::FileDescriptor fd(open(file.c_str(), O_RDONLY));
+    if (!fd.Valid()) {
+      return absl::InternalError(
+          absl::StrFormat("Failed to open file %s: %s", file, strerror(errno)));
+    }
+
+    google::protobuf::io::FileInputStream in(fd.Fd());
+
+    if (!google::protobuf::TextFormat::Parse(&in, graph.get())) {
+      return absl::InternalError(
+          absl::StrFormat("Failed to parse subsystem graph from %s", file));
+    }
   }
 
   for (auto &subsystem : graph->subsystem()) {

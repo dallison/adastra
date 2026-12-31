@@ -127,8 +127,12 @@ void Capcom::Log(const adastra::proto::LogMessage &msg) {
   // Add log message to the log message buffer in timestamp order.  It is
   // written by LoggerFlushCoroutine.  This must not wait for another coroutine
   // as that would block the whole process.
+  bool was_empty = log_buffer_.empty();
   log_buffer_.insert(std::make_pair(
       msg.timestamp(), std::make_shared<adastra::proto::LogMessage>(msg)));
+  if (was_empty && log_flush_trigger_.GetPollFd().Valid()) {
+    log_flush_trigger_.Trigger();
+  }
 }
 
 absl::Status Capcom::ConnectUmbilical(const std::string &compute,
@@ -318,7 +322,15 @@ void Capcom::FlushLogs() {
 
 void Capcom::LoggerFlushCoroutine(co::Coroutine *c) {
   for (;;) {
-    c->Millisleep(500); // Flush the log buffer every 500ms.
+    // Wait for a message, then give others 500ms to arrive so that they are
+    // flushed together in timestamp order.  Messages logged before Start()
+    // opened the trigger would never signal an empty-to-non-empty
+    // transition, so don't wait if the buffer already has some.
+    if (log_buffer_.empty()) {
+      c->Wait(log_flush_trigger_.GetPollFd().Fd());
+      log_flush_trigger_.Clear();
+    }
+    c->Millisleep(500);
     FlushLogs();
   }
 }
@@ -339,6 +351,10 @@ absl::Status Capcom::Run() {
 absl::Status Capcom::Start() {
   logger_.Log(toolbelt::LogLevel::kInfo, "Capcom running on address %s",
               addr_.ToString().c_str());
+
+  if (absl::Status status = log_flush_trigger_.Open(); !status.ok()) {
+    return status;
+  }
 
   absl::StatusOr<StreamSocket> listen_socket = StreamSocket::Listen(addr_);
   if (!listen_socket.ok()) {

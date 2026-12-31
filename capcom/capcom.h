@@ -21,6 +21,7 @@
 #include "stagezero/symbols.h"
 #include "toolbelt/logging.h"
 #include "toolbelt/sockets.h"
+#include "toolbelt/triggerfd.h"
 
 #include <map>
 #include <memory>
@@ -328,6 +329,9 @@ private:
 
   std::multimap<uint64_t, std::shared_ptr<adastra::proto::LogMessage>>
       log_buffer_;
+  // Triggered when log_buffer_ becomes non-empty, so that the flusher sleeps
+  // while there is nothing to log.
+  toolbelt::TriggerFd log_flush_trigger_;
   toolbelt::FileDescriptor log_file_;
 
   bool emergency_aborting_ = false;
