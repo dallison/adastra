@@ -10,6 +10,7 @@
 #include "capcom/client/client.h"
 #include "common/vars.h"
 #include "common/cgroup.h"
+#include "common/stream_socket.h"
 #include "flight/client_handler.h"
 #include "flight/subsystem.h"
 #include "toolbelt/logging.h"
@@ -32,14 +33,14 @@ class ClientHandler;
 
 struct Compute {
   std::string name;
-  toolbelt::InetAddress addr;
+  toolbelt::SocketAddress addr;
   std::vector<Cgroup> cgroups;
 };
 
 class FlightDirector {
  public:
-  FlightDirector(co::CoroutineScheduler &scheduler, toolbelt::InetAddress addr,
-                 toolbelt::InetAddress capcom_addr, const std::string &root_dir,
+  FlightDirector(co::CoroutineScheduler &scheduler, toolbelt::SocketAddress addr,
+                 toolbelt::SocketAddress capcom_addr, const std::string &root_dir,
                  const std::string& log_level,
                  bool log_to_output,
                  int notify_fd);
@@ -66,7 +67,7 @@ class FlightDirector {
 
   absl::Status ConnectToCapcom(co::Coroutine *c);
 
-  absl::Status HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+  absl::Status HandleIncomingConnection(StreamSocket &listen_socket,
                                         co::Coroutine *c);
 
   void AddCoroutine(std::unique_ptr<co::Coroutine> c) {
@@ -74,7 +75,7 @@ class FlightDirector {
   }
 
   void CloseHandler(std::shared_ptr<ClientHandler> handler);
-  void ListenerCoroutine(toolbelt::TCPSocket &listen_socket, co::Coroutine *c);
+  void ListenerCoroutine(StreamSocket &listen_socket, co::Coroutine *c);
   void EventMonitorCoroutine(co::Coroutine *c);
 
   absl::Status LoadAllSubsystemGraphs(const std::filesystem::path &dir);
@@ -131,9 +132,9 @@ class FlightDirector {
   void DumpEventCache(ClientHandler* handler);
 
   co::CoroutineScheduler &co_scheduler_;
-  toolbelt::InetAddress addr_;
-  toolbelt::TCPSocket listen_socket_;
-  toolbelt::InetAddress capcom_addr_;
+  toolbelt::SocketAddress addr_;
+  StreamSocket listen_socket_;
+  toolbelt::SocketAddress capcom_addr_;
   std::string root_dir_;
   bool log_to_output_ = true;
   toolbelt::FileDescriptor notify_fd_;

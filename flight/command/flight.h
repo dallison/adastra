@@ -92,7 +92,7 @@ public:
 
 class FlightCommand {
 public:
-  FlightCommand(toolbelt::InetAddress flight_addr);
+  FlightCommand(toolbelt::SocketAddress flight_addr);
 
   void Connect(flight::client::ClientMode mode, int event_mask);
   void Run(int argc, char **argv);
@@ -101,7 +101,7 @@ private:
   void InitCommands();
   void AddCommand(std::unique_ptr<Command> cmd);
 
-  toolbelt::InetAddress flight_addr_;
+  toolbelt::SocketAddress flight_addr_;
   absl::flat_hash_map<std::string, std::unique_ptr<Command>> commands_;
   std::unique_ptr<flight::client::Client> client_;
 };

@@ -11,7 +11,7 @@
 
 namespace adastra::flight {
 
-ClientHandler::ClientHandler(FlightDirector &flight, toolbelt::TCPSocket socket)
+ClientHandler::ClientHandler(FlightDirector &flight, StreamSocket socket)
     : TCPClientHandler(flight.logger_, std::move(socket)), flight_(flight) {}
 
 ClientHandler::~ClientHandler() {}
@@ -72,7 +72,7 @@ absl::Status ClientHandler::HandleMessage(const flight::proto::Request &req,
 void ClientHandler::HandleInit(const flight::proto::InitRequest &req,
                                flight::proto::InitResponse *response,
                                co::Coroutine *c) {
-  absl::StatusOr<int> s = Init(req.client_name(), req.event_mask(),
+  absl::StatusOr<toolbelt::SocketAddress> s = Init(req.client_name(), req.event_mask(),
                                [this]() -> absl::Status {
                                  flight_.DumpEventCache(this);
                                  return absl::OkStatus();
@@ -82,7 +82,7 @@ void ClientHandler::HandleInit(const flight::proto::InitRequest &req,
     response->set_error(s.status().ToString());
     return;
   }
-  response->set_event_port(*s);
+  SetEventChannel(*s, response);
 }
 
 void ClientHandler::HandleStartSubsystem(

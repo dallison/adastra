@@ -21,7 +21,7 @@
 namespace adastra::stagezero {
 
 StageZero::StageZero(co::CoroutineScheduler &scheduler,
-                     toolbelt::InetAddress addr, bool log_to_output,
+                     toolbelt::SocketAddress addr, bool log_to_output,
                      const std::string &logdir, const std::string &log_level,
                      const std::string &runfiles_dir, int notify_fd, const std::string& cgroup_root_dir)
     : co_scheduler_(scheduler), addr_(addr), runfiles_dir_(runfiles_dir),
@@ -51,15 +51,11 @@ void StageZero::CloseHandler(std::shared_ptr<ClientHandler> handler) {
 }
 
 absl::Status
-StageZero::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+StageZero::HandleIncomingConnection(StreamSocket &listen_socket,
                                     co::Coroutine *c) {
-  absl::StatusOr<toolbelt::TCPSocket> s = listen_socket.Accept(c);
+  absl::StatusOr<StreamSocket> s = listen_socket.Accept(c);
   if (!s.ok()) {
     return s.status();
-  }
-
-  if (absl::Status status = s->SetCloseOnExec(); !status.ok()) {
-    return status;
   }
 
   std::shared_ptr<ClientHandler> handler =
@@ -81,7 +77,7 @@ StageZero::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
 // This coroutine listens for incoming client connections on the given
 // socket and spawns a handler coroutine to handle the communication with
 // the client.
-void StageZero::ListenerCoroutine(toolbelt::TCPSocket &listen_socket,
+void StageZero::ListenerCoroutine(StreamSocket &listen_socket,
                                   co::Coroutine *c) {
   for (;;) {
     absl::Status status = HandleIncomingConnection(listen_socket, c);
@@ -173,21 +169,11 @@ absl::Status StageZero::Start() {
   logger_.Log(toolbelt::LogLevel::kInfo, "StageZero running on address %s",
               addr_.ToString().c_str());
 
-  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> listen_socket = StreamSocket::Listen(addr_);
+  if (!listen_socket.ok()) {
+    return listen_socket.status();
   }
-
-  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
-    return status;
-  }
+  listen_socket_ = std::move(*listen_socket);
 
   // Notify listener that we are ready.
   if (notify_fd_.Valid()) {
@@ -204,6 +190,7 @@ absl::Status StageZero::Start() {
 }
 
 void StageZero::Shutdown() {
+  listen_socket_.Unlink();
   KillAllProcesses();
 
   // Notify that we are stopped.

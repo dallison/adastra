@@ -29,7 +29,7 @@ class ClientHandler
     : public common::TCPClientHandler<control::Request, control::Response,
                                       control::Event> {
 public:
-  ClientHandler(StageZero &stagezero, toolbelt::TCPSocket socket);
+  ClientHandler(StageZero &stagezero, StreamSocket socket);
   ~ClientHandler() = default;
 
   absl::Status SendProcessStartEvent(const std::string &process_id);

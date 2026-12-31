@@ -13,7 +13,7 @@
 
 namespace adastra::capcom {
 
-ClientHandler::ClientHandler(Capcom &capcom, toolbelt::TCPSocket socket,
+ClientHandler::ClientHandler(Capcom &capcom, StreamSocket socket,
                              uint32_t id)
     : TCPClientHandler(capcom.logger_, std::move(socket)), capcom_(capcom),
       id_(id) {}
@@ -224,31 +224,37 @@ absl::Status ClientHandler::HandleMessage(const proto::Request &req,
 void ClientHandler::HandleInit(const proto::InitRequest &req,
                                proto::InitResponse *response,
                                co::Coroutine *c) {
-  absl::StatusOr<int> s = Init(
+  absl::StatusOr<toolbelt::SocketAddress> s = Init(
       req.client_name(), req.event_mask(),
       []() -> absl::Status { return absl::OkStatus(); }, c);
   if (!s.ok()) {
     response->set_error(s.status().ToString());
     return;
   }
-  response->set_event_port(*s);
+  SetEventChannel(*s, response);
 }
 
 void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
                                      proto::AddComputeResponse *response,
                                      co::Coroutine *c) {
   const stagezero::config::Compute &compute = req.compute();
-  struct sockaddr_in addr = {
+  toolbelt::SocketAddress compute_addr;
+  if (!compute.unix_socket().empty()) {
+    compute_addr = compute.unix_socket();
+  } else {
+    struct sockaddr_in addr = {
 #if defined(__APPLE__)
-      .sin_len = sizeof(int),
+        .sin_len = sizeof(int),
 #endif
-      .sin_family = AF_INET,
-      .sin_port = htons(compute.port()),
-  };
-  uint32_t ip_addr;
+        .sin_family = AF_INET,
+        .sin_port = htons(compute.port()),
+    };
+    uint32_t ip_addr;
 
-  memcpy(&ip_addr, compute.ip_addr().data(), compute.ip_addr().size());
-  addr.sin_addr.s_addr = htonl(ip_addr);
+    memcpy(&ip_addr, compute.ip_addr().data(), compute.ip_addr().size());
+    addr.sin_addr.s_addr = htonl(ip_addr);
+    compute_addr = toolbelt::InetAddress(addr);
+  }
 
   std::map<std::string, std::shared_ptr<Cgroup>> cgroups;
   for (auto &cg : compute.cgroups()) {
@@ -256,8 +262,7 @@ void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
     cgroup.FromProto(cg);
     cgroups.emplace(cgroup.name, std::make_shared<Cgroup>(std::move(cgroup)));
   }
-  Compute c2 = {compute.name(), toolbelt::InetAddress(addr),
-                std::move(cgroups)};
+  Compute c2 = {compute.name(), compute_addr, std::move(cgroups)};
   auto [compute_ptr, ok] = capcom_.AddCompute(compute.name(), c2);
   if (!ok) {
     response->set_error(

@@ -36,7 +36,7 @@ namespace adastra::early_boot {
 class EarlyBoot {
 public:
   EarlyBoot(co::CoroutineScheduler &scheduler,
-            toolbelt::InetAddress stagezero_addr, std::string config_file,
+            toolbelt::SocketAddress stagezero_addr, std::string config_file,
             std::string client_name, const std::string &log_level,
             int max_restart_delay_secs,
             std::function<void()> on_shutdown_complete = nullptr);
@@ -124,7 +124,7 @@ private:
   std::chrono::seconds ClampDelay(std::chrono::seconds delay) const;
 
   co::CoroutineScheduler &scheduler_;
-  toolbelt::InetAddress stagezero_addr_;
+  toolbelt::SocketAddress stagezero_addr_;
   std::string config_file_;
   std::string client_name_;
   int max_restart_delay_secs_;

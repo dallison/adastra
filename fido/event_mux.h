@@ -19,7 +19,7 @@ enum class MuxStatus {
 
 class EventMux {
 public:
-  EventMux(retro::Application& app, toolbelt::InetAddress flight_addr);
+  EventMux(retro::Application& app, toolbelt::SocketAddress flight_addr);
   ~EventMux() = default;
 
   void Init();
@@ -32,7 +32,7 @@ private:
   void NotifyListeners(MuxStatus status);
 
   retro::Application& app_;
-  toolbelt::InetAddress flight_addr_;
+  toolbelt::SocketAddress flight_addr_;
   std::unique_ptr<adastra::flight::client::Client> client_;
   std::vector<std::function<void(MuxStatus)>> listeners_;
   std::vector<toolbelt::SharedPtrPipe<adastra::Event>*> sinks_;

@@ -3,6 +3,7 @@
 #include "stagezero/command/s0.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
+#include "common/stream_socket.h"
 #include "toolbelt/color.h"
 #include "toolbelt/logging.h"
 #include "toolbelt/sockets.h"
@@ -15,17 +16,24 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 
-ABSL_FLAG(std::string, hostname, "localhost",
-          "StageZero hostname (or IP address)");
+ABSL_FLAG(std::string, socket, "",
+          "Name of StageZero's Unix socket.  Without this, --hostname or "
+          "--port, use the combined process's socket if it is running, or "
+          "else TCP to localhost");
+ABSL_FLAG(std::string, hostname, "",
+          "StageZero hostname (or IP address), to use TCP");
+ABSL_FLAG(int, port, 0,
+          "StageZero TCP port, or 0 for the default");
+
 #if defined(__DAVECC_DAVEOS__)
-ABSL_FLAG(int, port, 512, "StageZero listening port");
+static constexpr int kDefaultPort = 512;
 #else
-ABSL_FLAG(int, port, 6522, "StageZero listening port");
+static constexpr int kDefaultPort = 6522;
 #endif
 
 namespace adastra::stagezero {
 
-StageZeroCommand::StageZeroCommand(toolbelt::InetAddress s0_addr)
+StageZeroCommand::StageZeroCommand(toolbelt::SocketAddress s0_addr)
     : stagezero_addr_(s0_addr) {
   InitCommands();
 }
@@ -194,11 +202,13 @@ void StageZeroCommand::Run(int argc, char **argv) {
 } // namespace adastra::stagezero
 
 int main(int argc, char **argv) {
-  absl::ParseCommandLine(argc, argv);
+  // The arguments without the flags, which can be before the command.
+  std::vector<char *> args = absl::ParseCommandLine(argc, argv);
 
-  toolbelt::InetAddress s0_addr(absl::GetFlag(FLAGS_hostname),
-                                absl::GetFlag(FLAGS_port));
+  toolbelt::SocketAddress s0_addr = adastra::ServerAddress(
+      absl::GetFlag(FLAGS_socket), absl::GetFlag(FLAGS_hostname),
+      absl::GetFlag(FLAGS_port), adastra::kStageZeroSocketSuffix, kDefaultPort);
   adastra::stagezero::StageZeroCommand s0(s0_addr);
 
-  s0.Run(argc, argv);
+  s0.Run(args.size(), args.data());
 }

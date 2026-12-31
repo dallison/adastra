@@ -93,7 +93,7 @@ public:
 
     capcom_addr_ = toolbelt::InetAddress("localhost", port);
     capcom_ = std::make_unique<adastra::capcom::Capcom>(
-        capcom_scheduler_, capcom_addr_, true, stagezero_port, "", "debug",
+        capcom_scheduler_, capcom_addr_, true, stagezero_addr_, "", "debug",
         false, capcom_pipe_[1]);
 
     // Start capcom running in a thread.

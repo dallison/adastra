@@ -17,6 +17,9 @@ message Compute {
   int32 port = 3;    // Host byte order.
   bool disabled = 4;
   repeated Cgroup cgroups = 5;
+  // Name of StageZero's Unix socket, instead of ip_addr and port.  This can
+  // only be used if capcom is on the same computer.
+  string unix_socket = 6;
 }
 
 message Variable {

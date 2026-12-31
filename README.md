@@ -837,7 +837,13 @@ The program is simple and has the following commands:
 ```
 
 ## Running StageZero, Capcom and FlightDirector in one process
-For embedded systems that don't need them to be separate, `//combined:adastra` runs StageZero, Capcom and FlightDirector together in one single-threaded process with one coroutine scheduler.  They still talk to each other, and to clients, over their usual TCP ports (`--stagezero_port`, `--capcom_port` and `--flight_port`, 6522, 6523 and 6524 by default), so the clients, the `flight` command and `fido` work the same as with separate processes.  Otherwise it takes the separate programs' flags, except that Capcom's `--log_file` is `--capcom_log_file`, and the addresses they use to reach each other come from the ports and `--listen_address`.  It writes 1 to `--notify_fd` once FlightDirector has connected to Capcom, and 2 once everything has stopped.
+For embedded systems that don't need them to be separate, `//combined:adastra` runs StageZero, Capcom and FlightDirector together in one single-threaded process with one coroutine scheduler.  They still talk to each other, and to clients, over sockets, but these are Unix sockets rather than TCP, so AdAstra doesn't depend on the network and can launch the processes that provide it.  The sockets are called `/tmp/adastra.stagezero`, `/tmp/adastra.capcom` and `/tmp/adastra.flight`; `--socket_prefix` replaces the `/tmp/adastra`.  On Linux they are in the abstract namespace so they don't appear in the filesystem.  In FlightDirector's configuration, give the local `compute` a `unix_socket: "/tmp/adastra.stagezero"` instead of an `ip_addr` and `port`.
+
+The `flight`, `fido` and `s0` commands use the combined process's Unix socket if it is running, unless they are given `--hostname` or `--port`, which select TCP, or `--socket`, which names another Unix socket.
+
+Unix sockets can't be reached from another computer.  If that is needed, pass `--socket_prefix=` (that is, an empty prefix) to use the usual TCP ports (`--stagezero_port`, `--capcom_port` and `--flight_port`, 6522, 6523 and 6524 by default) for everything instead.
+
+Otherwise it takes the separate programs' flags, except that Capcom's `--log_file` is `--capcom_log_file`, and the addresses they use to reach each other come from the ports and `--listen_address`.  It writes 1 to `--notify_fd` once FlightDirector has connected to Capcom, and 2 once everything has stopped.
 
 As with modules, nothing in these servers may block the process; anything that waits for another server must do so through a coroutine.
 

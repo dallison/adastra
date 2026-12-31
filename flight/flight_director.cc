@@ -18,8 +18,8 @@
 namespace adastra::flight {
 
 FlightDirector::FlightDirector(co::CoroutineScheduler &scheduler,
-                               toolbelt::InetAddress addr,
-                               toolbelt::InetAddress capcom_addr,
+                               toolbelt::SocketAddress addr,
+                               toolbelt::SocketAddress capcom_addr,
                                const std::string &root_dir,
                                const std::string &log_level, bool log_to_output,
                                int notify_fd)
@@ -48,15 +48,11 @@ void FlightDirector::CloseHandler(std::shared_ptr<ClientHandler> handler) {
 }
 
 absl::Status
-FlightDirector::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
+FlightDirector::HandleIncomingConnection(StreamSocket &listen_socket,
                                          co::Coroutine *c) {
-  absl::StatusOr<toolbelt::TCPSocket> s = listen_socket.Accept(c);
+  absl::StatusOr<StreamSocket> s = listen_socket.Accept(c);
   if (!s.ok()) {
     return s.status();
-  }
-
-  if (absl::Status status = s->SetCloseOnExec(); !status.ok()) {
-    return status;
   }
 
   std::shared_ptr<ClientHandler> handler =
@@ -79,7 +75,7 @@ FlightDirector::HandleIncomingConnection(toolbelt::TCPSocket &listen_socket,
 // This coroutine listens for incoming client connections on the given
 // socket and spawns a handler coroutine to handle the communication with
 // the client.
-void FlightDirector::ListenerCoroutine(toolbelt::TCPSocket &listen_socket,
+void FlightDirector::ListenerCoroutine(StreamSocket &listen_socket,
                                        co::Coroutine *c) {
   for (;;) {
     absl::Status status = HandleIncomingConnection(listen_socket, c);
@@ -105,6 +101,7 @@ absl::Status FlightDirector::Run() {
 }
 
 void FlightDirector::Shutdown() {
+  listen_socket_.Unlink();
   // Notify that we are stopped.
   if (notify_fd_.Valid()) {
     int64_t val = kStopped;
@@ -117,21 +114,11 @@ absl::Status FlightDirector::ConnectToCapcom(co::Coroutine *c) {
 }
 
 absl::Status FlightDirector::Start() {
-  if (absl::Status status = listen_socket_.SetCloseOnExec(); !status.ok()) {
-    return status;
+  absl::StatusOr<StreamSocket> listen_socket = StreamSocket::Listen(addr_);
+  if (!listen_socket.ok()) {
+    return listen_socket.status();
   }
-
-  if (absl::Status status = listen_socket_.SetReuseAddr(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.SetReusePort(); !status.ok()) {
-    return status;
-  }
-
-  if (absl::Status status = listen_socket_.Bind(addr_, true); !status.ok()) {
-    return status;
-  }
+  listen_socket_ = std::move(*listen_socket);
   StartupMark("flight_bind");
 
   if (absl::Status status =
@@ -426,8 +413,18 @@ absl::Status FlightDirector::LoadSubsystemGraph(
       cgroup.FromProto(cg);
       cgroups.push_back(std::move(cgroup));
     }
-    Compute compute = {c.name(), toolbelt::InetAddress(c.ip_addr(), c.port()),
-                       std::move(cgroups)};
+    if (!c.unix_socket().empty() && (!c.ip_addr().empty() || c.port() != 0)) {
+      return absl::InternalError(absl::StrFormat(
+          "Compute %s has both a unix_socket and an ip_addr or port",
+          c.name()));
+    }
+    toolbelt::SocketAddress addr;
+    if (!c.unix_socket().empty()) {
+      addr = c.unix_socket();
+    } else {
+      addr = toolbelt::InetAddress(c.ip_addr(), c.port());
+    }
+    Compute compute = {c.name(), std::move(addr), std::move(cgroups)};
     AddCompute(c.name(), std::move(compute));
   }
 

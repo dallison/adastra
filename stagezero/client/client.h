@@ -68,7 +68,7 @@ public:
       : TCPClient<control::Request, control::Response, control::Event>(co) {}
   ~Client() = default;
 
-  absl::Status Init(toolbelt::InetAddress addr, const std::string &name,
+  absl::Status Init(toolbelt::SocketAddress addr, const std::string &name,
                     int event_mask = adastra::kAllEvents,
                     const std::string &compute = "localhost",
                     co::Coroutine *co = nullptr);
