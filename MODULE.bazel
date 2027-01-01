@@ -40,7 +40,7 @@ bazel_dep(name = "subspace", version = "3.2.2")
 bazel_dep(name = "phaser", version = "3.2.0")
 git_override(
     module_name = "phaser",
-    commit = "d0ad31053afa95d4473f4689a9faf7bcf4826283",
+    commit = "e50d1baf9a6cedce9e33999e8f2949ee99748098",
     remote = "https://github.com/dallison/phaser",
 )
 

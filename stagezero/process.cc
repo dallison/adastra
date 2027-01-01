@@ -6,6 +6,7 @@
 #include "stagezero/process.h"
 #include "stagezero/stagezero.h"
 
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "common/stream.h"
 #include "stagezero/cgroup.h"
