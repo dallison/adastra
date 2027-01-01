@@ -254,7 +254,7 @@ genrule(
     outs = ["config_schema.cc"],
     cmd = "$(location @phaser//phaser/idl:phaser-protoc) " +
           "--plugin=protoc-gen-schema=$(location //bazel:schema_plugin) " +
-          "--schema_out=$(RULEDIR) -I. -I$(GENDIR)/proto/_raw_any " +
+          "--schema_out=$(RULEDIR) -I$$(dirname $$(dirname $(location config.proto))) -I$(RULEDIR)/_raw_any " +
           "$(locations cgroup.proto) $(locations config.proto) " +
           "$(locations flight.proto) $(locations parameters.proto) " +
           "$(locations stream.proto) $(locations //early_boot:early_boot.proto)",
