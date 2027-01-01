@@ -1,6 +1,25 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 package(default_visibility = ["//visibility:public"])
+
+# The library that implements the messages sent between the components.  Both
+# use the protobuf wire format, so components built with either can talk to
+# each other.
+#   google: Google's protobuf.
+#   phaser: Phaser, which doesn't need libprotobuf or protoc.
+# Use --config=phaser, or --@adastra//:protobuf_library=phaser from another
+# module.
+string_flag(
+  name = "protobuf_library",
+  build_setting_default = "google",
+  values = ["google", "phaser"],
+)
+
+config_setting(
+  name = "use_phaser",
+  flag_values = {":protobuf_library": "phaser"},
+)
 
 config_setting(
   name = "macos_arm64",

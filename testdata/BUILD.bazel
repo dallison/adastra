@@ -1,6 +1,7 @@
 load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//bazel:proto.bzl", "adastra_cc_proto_library", "adastra_phaser_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -128,8 +129,15 @@ proto_library(
     srcs = ["proto/telemetry.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "telemetry_cc_proto",
+    src = "proto/telemetry.proto",
+    phaser = ":telemetry_phaser",
+    proto = ":telemetry_proto",
+)
+
+adastra_phaser_library(
+    name = "telemetry_phaser",
     deps = [":telemetry_proto"],
 )
 

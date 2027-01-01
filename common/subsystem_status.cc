@@ -59,7 +59,7 @@ void SubsystemStatus::ToProto(proto::SubsystemStatus *dest) const {
     dest->add_children(child);
   }
   for (auto &proc : this->processes) {
-    auto *p = dest->add_processes();
+    auto p = dest->add_processes();
     p->set_name(proc.name);
     p->set_process_id(proc.process_id);
     p->set_pid(proc.pid);
@@ -139,7 +139,7 @@ absl::Status SubsystemStatus::FromProto(const proto::SubsystemStatus &src) {
   this->children.assign(src.children().begin(), src.children().end());
 
   // Add the processes this->
-  for (auto &proc : src.processes()) {
+  for (const auto &proc : src.processes()) {
     ProcessType type;
     switch (proc.type()) {
     case adastra::proto::SubsystemStatus::STATIC:
@@ -153,13 +153,13 @@ absl::Status SubsystemStatus::FromProto(const proto::SubsystemStatus &src) {
       type = ProcessType::kVirtual;
       break;
     }
-    this->processes.push_back({.name = proc.name(),
-                               .process_id = proc.process_id(),
+    this->processes.push_back({.name = std::string(proc.name()),
+                               .process_id = std::string(proc.process_id()),
                                .pid = proc.pid(),
                                .running = proc.running(),
                                .type = type,
-                               .compute = proc.compute(),
-                               .subsystem = proc.subsystem(),
+                               .compute = std::string(proc.compute()),
+                               .subsystem = std::string(proc.subsystem()),
                                .alarm_count = proc.alarm_count()});
   }
   return absl::OkStatus();

@@ -4,6 +4,7 @@
 // Portions of this file are contributed by General Motors.
 
 #include "stagezero/zygote/zygote_core.h"
+#include "proto/message_util.h"
 #include "common/namespace.h"
 #include "common/capability.h"
 #include "stagezero/cgroup.h"
@@ -242,7 +243,7 @@ void ZygoteCore::WaitForSpawn(co::Coroutine *c) {
       logger_.Log(toolbelt::LogLevel::kError, "Failed to serialize response");
       return;
     }
-    size_t msglen = response.ByteSizeLong();
+    size_t msglen = adastra::SerializedSize(response);
     absl::StatusOr<ssize_t> n = control_socket_->SendMessage(sendbuf, msglen);
     if (!n.ok()) {
       logger_.Log(toolbelt::LogLevel::kError,
@@ -486,27 +487,29 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
                                      std::vector<toolbelt::FileDescriptor> &fds,
                                      co::Coroutine *c) {
   // Update all global symbols.
-  for (auto &var : req.global_vars()) {
-    auto sym = global_symbols_.FindSymbol(var.name());
+  for (const auto &var : req.global_vars()) {
+    auto sym = global_symbols_.FindSymbol(std::string(var.name()));
     if (sym == nullptr) {
       // New global symbol.
-      global_symbols_.AddSymbol(var.name(), var.value(), var.exported());
+      global_symbols_.AddSymbol(std::string(var.name()),
+                                std::string(var.value()), var.exported());
     } else {
       // Existing symbol.
-      sym->SetValue(var.value());
+      sym->SetValue(std::string(var.value()));
     }
   }
 
   auto local_symbols = std::make_unique<SymbolTable>(&global_symbols_);
-  for (auto &var : req.vars()) {
-    local_symbols->AddSymbol(var.name(), var.value(), var.exported());
+  for (const auto &var : req.vars()) {
+    local_symbols->AddSymbol(std::string(var.name()), std::string(var.value()),
+                             var.exported());
   }
 
   // It's better to look for the DSO now as reporting an error later
   // is after the fork and this isn't as good for the user.
   if (!req.dso().empty()) {
     struct stat st;
-    std::string exe = local_symbols->ReplaceSymbols(req.dso());
+    std::string exe = local_symbols->ReplaceSymbols(std::string(req.dso()));
 
     int e = ::stat(exe.c_str(), &st);
     if (e == -1) {
@@ -521,7 +524,8 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
     if (req.main_func().empty()) {
       return absl::InternalError("No main_func specifed for virtual process");
     }
-    std::string expanded_main = local_symbols->ReplaceSymbols(req.main_func());
+    std::string expanded_main =
+        local_symbols->ReplaceSymbols(std::string(req.main_func()));
     void *main_func = dlsym(nullptr, expanded_main.c_str());
     if (main_func == nullptr) {
       return absl::InternalError(
@@ -624,7 +628,7 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
       setenv(::stagezero::kTelemetryFdEnvVar, telemetry_fd_str.c_str(), 1);
     }
 
-    for (auto &stream : req.streams()) {
+    for (const auto &stream : req.streams()) {
       if (stream.has_filename()) {
         // For files, we have deferred the open until we know the pid
         // of the process.  This is because it's likely that the
@@ -633,7 +637,7 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
                         ? O_RDONLY
                         : (O_WRONLY | O_TRUNC | O_CREAT);
 
-        std::string filename = stream.filename();
+        std::string filename(stream.filename());
         int file_fd =
             open(local_symbols->ReplaceSymbols(filename).c_str(), oflag, 0777);
         if (file_fd == -1) {
@@ -682,7 +686,7 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
     // coroutine scheduler in the child process and yield the server
     // coroutine.  This will switch to the scheduler's context which will
     // return from Run.
-    after_fork_.req = std::move(req);
+    adastra::CopyMessage(req, &after_fork_.req);
     after_fork_.local_symbols = std::move(local_symbols);
     forked_ = true;
 
@@ -712,7 +716,7 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
     abort();
   }
 
-  for (auto &stream : req.streams()) {
+  for (const auto &stream : req.streams()) {
     if (stream.has_filename() || stream.close()) {
       continue;
     }
@@ -747,7 +751,7 @@ absl::Status ZygoteCore::HandleSpawn(const control::SpawnRequest &req,
 #endif
   logger_.Log(toolbelt::LogLevel::kDebug,
               "Zygote spawned virtual process %s with pid %d",
-              req.name().c_str(), pid);
+              std::string(req.name()).c_str(), pid);
   return absl::OkStatus();
 }
 
@@ -758,7 +762,7 @@ void ZygoteCore::InvokeMainAfterSpawn(
 
   void *handle = RTLD_DEFAULT;
   if (!req.dso().empty()) {
-    exe = local_symbols->ReplaceSymbols(req.dso());
+    exe = local_symbols->ReplaceSymbols(std::string(req.dso()));
     handle = dlopen(exe.c_str(), RTLD_LAZY);
     if (handle == nullptr) {
       std::cerr << "Failed to open DSO " << req.dso() << std::endl;
@@ -766,7 +770,8 @@ void ZygoteCore::InvokeMainAfterSpawn(
     }
   }
   void *main_func =
-      dlsym(handle, local_symbols->ReplaceSymbols(req.main_func()).c_str());
+      dlsym(handle,
+            local_symbols->ReplaceSymbols(std::string(req.main_func())).c_str());
   if (main_func == nullptr) {
     std::cerr << "Failed to find main function " << req.main_func()
               << std::endl;
@@ -778,8 +783,8 @@ void ZygoteCore::InvokeMainAfterSpawn(
   std::vector<std::string> args;
   args.reserve(req.args().size());
 
-  for (auto &arg : req.args()) {
-    args.push_back(local_symbols->ReplaceSymbols(arg));
+  for (const auto &arg : req.args()) {
+    args.push_back(local_symbols->ReplaceSymbols(std::string(arg)));
   }
 
   std::vector<const char *> argv;

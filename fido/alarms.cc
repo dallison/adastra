@@ -49,7 +49,7 @@ void AlarmsWindow::RunnerCoroutine(co::Coroutine *c) {
       continue;
     }
     // Wait for incoming event.
-    int fd = c->Wait({event_pipe_.ReadFd().Fd(), interrupt.GetPollFd().Fd()},
+    int fd = c->Wait(std::vector<int>{event_pipe_.ReadFd().Fd(), interrupt.GetPollFd().Fd()},
                      POLLIN);
     if (fd == interrupt.GetPollFd().Fd()) {
       interrupt.Clear();

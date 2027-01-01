@@ -4,6 +4,7 @@
 // Portions of this file are contributed by General Motors.
 
 #include "stagezero/client/client.h"
+#include "proto/message_util.h"
 #include "absl/strings/str_format.h"
 #include "toolbelt/hexdump.h"
 
@@ -47,8 +48,7 @@ absl::StatusOr<Client::LaunchedProcess> Client::LaunchStaticProcessInternal(
   BuildProcessOptions(name, launch->mutable_opts(), opts);
 
   for (auto &stream : opts.streams) {
-    auto *s = launch->add_streams();
-    stream.ToProto(s);
+    stream.ToProto(adastra::MessagePtr(launch->add_streams()));
   }
 
   adastra::stagezero::control::Response resp;
@@ -63,7 +63,7 @@ absl::StatusOr<Client::LaunchedProcess> Client::LaunchStaticProcessInternal(
         "Failed to launch %s '%s': %s", zygote ? "zygote" : "static process",
         name, launch_resp.error()));
   }
-  return LaunchedProcess{.process_id = launch_resp.process_id(),
+  return LaunchedProcess{.process_id = std::string(launch_resp.process_id()),
                          .pid = launch_resp.pid(),
                          .already_running = launch_resp.already_running()};
 }
@@ -83,8 +83,7 @@ absl::StatusOr<Client::LaunchedProcess> Client::LaunchVirtualProcess(
   BuildProcessOptions(name, launch->mutable_opts(), opts);
 
   for (auto &stream : opts.streams) {
-    auto *s = launch->add_streams();
-    stream.ToProto(s);
+    stream.ToProto(adastra::MessagePtr(launch->add_streams()));
   }
   adastra::stagezero::control::Response resp;
   absl::Status status = SendRequestReceiveResponse(req, resp, co);
@@ -97,7 +96,7 @@ absl::StatusOr<Client::LaunchedProcess> Client::LaunchVirtualProcess(
     return absl::InternalError(absl::StrFormat(
         "Failed to launch virtual process: %s", launch_resp.error()));
   }
-  return LaunchedProcess{.process_id = launch_resp.process_id(),
+  return LaunchedProcess{.process_id = std::string(launch_resp.process_id()),
                          .pid = launch_resp.pid(),
                          .already_running = launch_resp.already_running()};
 }
@@ -120,7 +119,7 @@ void Client::BuildProcessOptions(
     param.value.ToProto(sparam->mutable_value());
   }
   for (auto &arg : opts.args) {
-    *options->add_args() = arg;
+    options->add_args(arg);
   }
   options->set_startup_timeout_secs(opts.startup_timeout_secs);
   options->set_telemetry_shutdown_timeout_secs(
@@ -259,7 +258,7 @@ Client::GetGlobalVariable(std::string name, co::Coroutine *co) {
     return absl::InternalError(absl::StrFormat(
         "Failed to get global variable %s: %s", name, var_resp.error()));
   }
-  return std::make_pair(var_resp.value(), var_resp.exported());
+  return std::make_pair(std::string(var_resp.value()), var_resp.exported());
 }
 
 absl::Status Client::Abort(const std::string &reason, bool emergency,
@@ -336,7 +335,7 @@ absl::Status Client::SyncCgroups(const std::vector<Cgroup> &cgroups,
   adastra::stagezero::control::Request req;
   auto sync = req.mutable_sync_cgroups();
   for (auto &cgroup : cgroups) {
-    cgroup.ToProto(sync->add_cgroups());
+    cgroup.ToProto(adastra::MessagePtr(sync->add_cgroups()));
   }
 
   adastra::stagezero::control::Response resp;
@@ -500,7 +499,7 @@ Client::UploadParameters(const std::vector<parameters::Parameter> &params,
   adastra::stagezero::control::Request req;
   auto x = req.mutable_upload_parameters();
   for (auto &p : params) {
-    auto *param = x->add_parameters();
+    auto param = x->add_parameters();
     param->set_name(p.name);
     p.value.ToProto(param->mutable_value());
   }
@@ -536,7 +535,7 @@ Client::SendTelemetryCommand(const std::string &process_id,
   adastra::stagezero::control::Request req;
   auto x = req.mutable_send_telemetry_command();
   x->set_process_id(process_id);
-  *x->mutable_command() = cmd;
+  adastra::CopyMessage(cmd, x->mutable_command());
 
   adastra::stagezero::control::Response resp;
   if (absl::Status status = SendRequestReceiveResponse(req, resp, co);

@@ -129,7 +129,8 @@ void Capcom::Log(const adastra::proto::LogMessage &msg) {
   // as that would block the whole process.
   bool was_empty = log_buffer_.empty();
   log_buffer_.insert(std::make_pair(
-      msg.timestamp(), std::make_shared<adastra::proto::LogMessage>(msg)));
+      msg.timestamp(),
+      std::make_shared<adastra::proto::LogMessage>(adastra::CloneMessage(msg))));
   if (was_empty && log_flush_trigger_.GetPollFd().Valid()) {
     log_flush_trigger_.Trigger();
   }
@@ -292,21 +293,42 @@ void Capcom::FlushLogs() {
       // TODO: I don't think the multiple serializations will affect anything
       // because this is a low volume channel and there is a much longer path
       // from the process running to this point.
-      uint64_t size = msg->ByteSizeLong();
-      ssize_t n = ::write(log_file_.Fd(), &size, sizeof(size));
-      if (n <= 0) {
+      std::string serialized;
+      if (!msg->SerializeToString(&serialized)) {
         logger_.Log(toolbelt::LogLevel::kError,
-                    "Failed to write to log file: %s", strerror(errno));
+                    "Failed to serialize to log file");
       } else {
-        if (!msg->SerializeToFileDescriptor(log_file_.Fd())) {
+        auto write_all = [this](const void *buf, size_t len) {
+          const char *p = static_cast<const char *>(buf);
+          while (len > 0) {
+            ssize_t n = ::write(log_file_.Fd(), p, len);
+            if (n < 0) {
+              if (errno == EINTR) {
+                continue;
+              }
+              return false;
+            }
+            if (n == 0) {
+              errno = EIO;
+              return false;
+            }
+            p += n;
+            len -= static_cast<size_t>(n);
+          }
+          return true;
+        };
+        uint64_t size = serialized.size();
+        if (!write_all(&size, sizeof(size)) ||
+            !write_all(serialized.data(), serialized.size())) {
           logger_.Log(toolbelt::LogLevel::kError,
-                      "Failed to serialize to log file: %s", strerror(errno));
+                      "Failed to write to log file: %s", strerror(errno));
         }
       }
     }
 
     if (!client_wants_events) {
-      logger_.Log(level, timestamp, msg->source(), msg->text());
+      logger_.Log(level, timestamp, std::string(msg->source()),
+                  std::string(msg->text()));
     } else {
       // Send as log events to the clients.
       for (auto &handler : client_handlers_) {
@@ -731,14 +753,16 @@ absl::Status Capcom::HandleParameterEvent(
   case adastra::proto::parameters::ParameterEvent::kUpdate: {
     parameters::Value value;
     value.FromProto(event.update().value());
-    if (absl::Status status = SetParameter(event.update().name(), value, c);
+    if (absl::Status status =
+            SetParameter(std::string(event.update().name()), value, c);
         !status.ok()) {
       return status;
     }
     break;
   }
   case adastra::proto::parameters::ParameterEvent::kDelete: {
-    if (absl::Status status = DeleteParameters({event.delete_()}, c);
+    if (absl::Status status =
+            DeleteParameters({std::string(event.delete_())}, c);
         !status.ok()) {
       return status;
     }
@@ -902,7 +926,7 @@ Capcom::SendTelemetryCommand(const proto::SendTelemetryCommandRequest &req,
       return absl::InternalError(
           absl::StrFormat("No such subsystem %s", subsystem_name));
     }
-    auto proc = it->second->FindProcess(process_id);
+    auto proc = it->second->FindProcess(std::string(process_id));
     if (proc == nullptr) {
       return absl::InternalError(absl::StrFormat(
           "No such process %s in subsystem %s", process_id, subsystem_name));

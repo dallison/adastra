@@ -1,0 +1,12 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "schema_plugin",
+    srcs = ["schema_plugin.cc"],
+    deps = [
+        "@phaser//phaser/compiler:descriptors",
+        "@phaser//phaser/idl:wire",
+    ],
+)

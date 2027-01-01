@@ -40,7 +40,10 @@ cc_library(
         "//proto:capcom_cc_proto",
         "//proto:config_cc_proto",
         "//proto:event_cc_proto",
+        "//proto:log_cc_proto",
+        "//proto:message_util",
         "//proto:parameters_cc_proto",
+        "//proto:stream_cc_proto",
         "//proto:subsystem_status_cc_proto",
         "//proto:telemetry_cc_proto",
         "//stagezero/telemetry",
@@ -51,7 +54,6 @@ cc_library(
         "@com_google_absl//absl/strings:str_format",
         "@coroutines//:co",
         "@toolbelt//toolbelt",
-        "@com_google_protobuf//:protobuf",
     ],
 )
 

@@ -7,8 +7,10 @@
 #include "flight/flight_director.h"
 #include "proto/flight.pb.h"
 
-#include <google/protobuf/text_format.h>
+#include "proto/text_format.h"
+#if !defined(ADASTRA_USE_PHASER)
 #include <google/protobuf/util/message_differencer.h>
+#endif
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -19,8 +21,9 @@
 namespace adastra::flight {
 namespace {
 
-using google::protobuf::TextFormat;
+#if !defined(ADASTRA_USE_PHASER)
 using google::protobuf::util::MessageDifferencer;
+#endif
 
 TEST(YamlParserTest, ParityWithTextFormatFullGraph) {
   const std::string pbtxt = R"(
@@ -266,16 +269,20 @@ var:
 )";
 
   proto::SubsystemGraph expected;
-  ASSERT_TRUE(TextFormat::ParseFromString(pbtxt, &expected));
+  ASSERT_TRUE(adastra::ParseTextFormat(pbtxt, &expected).ok());
 
   proto::SubsystemGraph actual;
   absl::Status status = ParseYamlToProto(yaml, &actual);
   ASSERT_TRUE(status.ok()) << status;
 
+#if defined(ADASTRA_USE_PHASER)
+  EXPECT_EQ(expected.SerializeAsString(), actual.SerializeAsString());
+#else
   std::string diff;
   MessageDifferencer differ;
   differ.ReportDifferencesToString(&diff);
   EXPECT_TRUE(differ.Compare(expected, actual)) << diff;
+#endif
 }
 
 TEST(YamlParserTest, EmptyAndCommentOnlyDocument) {

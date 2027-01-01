@@ -6,6 +6,7 @@
 #include "absl/strings/str_format.h"
 #include "common/subsystem_status.h"
 #include "proto/event.pb.h"
+#include "proto/message_util.h"
 #include "proto/subsystem_status.pb.h"
 
 namespace adastra {
@@ -46,18 +47,22 @@ void Event::ToProto(proto::Event *dest) const {
   case EventType::kParameterDelete: {
     const std::string &name = std::get<5>(event);
     auto pe = dest->mutable_parameter();
+#if defined(ADASTRA_USE_PHASER)
+    pe->set_delete(name);
+#else
     pe->set_delete_(name);
+#endif
     break;
   }
   case EventType::kTelemetry:
-    *dest->mutable_telemetry() = std::get<6>(event);
+    CopyMessage(std::get<6>(event), dest->mutable_telemetry());
     break;
   }
 }
 
 absl::Status Event::FromProto(const proto::Event &src) {
   switch (src.event_case()) {
-  case adastra::proto::Event::kSubsystemStatus: {
+  case adastra::proto::Event::kSubsystemStatusFieldNumber: {
     const auto &s = src.subsystem_status();
     this->type = EventType::kSubsystemStatus;
     SubsystemStatus status;
@@ -68,7 +73,7 @@ absl::Status Event::FromProto(const proto::Event &src) {
     break;
   }
 
-  case adastra::proto::Event::kAlarm: {
+  case adastra::proto::Event::kAlarmFieldNumber: {
     Alarm alarm;
     alarm.FromProto(src.alarm());
     this->event = alarm;
@@ -77,34 +82,34 @@ absl::Status Event::FromProto(const proto::Event &src) {
     break;
   }
 
-  case adastra::proto::Event::kOutput: {
-    Output output = {.process_id = src.output().process_id(),
-                     .data = src.output().data(),
+  case adastra::proto::Event::kOutputFieldNumber: {
+    Output output = {.process_id = std::string(src.output().process_id()),
+                     .data = std::string(src.output().data()),
                      .fd = src.output().fd(),
-                     .name = src.output().name()};
+                     .name = std::string(src.output().name())};
     this->event = output;
     this->type = EventType::kOutput;
     break;
   }
 
-  case adastra::proto::Event::kLog: {
+  case adastra::proto::Event::kLogFieldNumber: {
     LogMessage log;
     log.FromProto(src.log());
     this->event = log;
     this->type = EventType::kLog;
     break;
   }
-  case adastra::proto::Event::kParameter: {
+  case adastra::proto::Event::kParameterFieldNumber: {
     switch (src.parameter().event_case()) {
-    case adastra::proto::parameters::ParameterEvent::kUpdate: {
+    case adastra::proto::parameters::ParameterEvent::kUpdateFieldNumber: {
       parameters::Parameter p;
       p.FromProto(src.parameter().update());
       this->event = p;
       this->type = EventType::kParameterUpdate;
       break;
     }
-    case adastra::proto::parameters::ParameterEvent::kDelete:
-      this->event = src.parameter().delete_();
+    case adastra::proto::parameters::ParameterEvent::kDeleteFieldNumber:
+      this->event = std::string(src.parameter().delete_());
       this->type = EventType::kParameterDelete;
       break;
     default:
@@ -114,8 +119,8 @@ absl::Status Event::FromProto(const proto::Event &src) {
     break;
   }
 
-  case adastra::proto::Event::kTelemetry:
-    this->event = src.telemetry();
+  case adastra::proto::Event::kTelemetryFieldNumber:
+    this->event = CloneMessage(src.telemetry());
     this->type = EventType::kTelemetry;
     break;
 

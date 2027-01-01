@@ -29,7 +29,7 @@ struct CapabilitySet {
   void FromProto(const stagezero::config::CapabilitySet &src) {
     capabilities.clear();
     for (int i = 0; i < src.capabilities_size(); i++) {
-      capabilities.push_back(src.capabilities(i));
+      capabilities.emplace_back(src.capabilities(i));
     }
   }
 

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "proto/message_util.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "co/coroutine.h"
@@ -145,7 +146,7 @@ absl::Status TCPClient<Request, Response, Event>::SendRequestReceiveResponse(
     const Request &req, Response &response, co::Coroutine *c) {
   // SendMessage needs 4 bytes before the buffer passed to
   // use for the length.
-  uint64_t reqlen = req.ByteSizeLong();
+  uint64_t reqlen = adastra::SerializedSize(req);
   std::vector<char> command_buffer(reqlen + sizeof(int32_t));
   char *sendbuf = command_buffer.data() + sizeof(int32_t);
 

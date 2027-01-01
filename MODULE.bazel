@@ -5,6 +5,11 @@ module(
 
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "platforms", version = "1.1.0")
+
+# apple_support must precede rules_cc so that its Xcode-aware CC toolchain is
+# selected.  Xcode 27's clang lists SDKSettings.json as a dependency of every
+# object, which the generic rules_cc toolchain rejects.
+bazel_dep(name = "apple_support", version = "2.5.2", repo_name = "build_bazel_apple_support")
 bazel_dep(name = "abseil-cpp", version = "20250814.1", repo_name = "com_google_absl")
 bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
 bazel_dep(name = "protobuf", version = "34.1", repo_name = "com_google_protobuf")
@@ -28,12 +33,15 @@ bazel_dep(name = "cpp_toolbelt", version = "2.1.5", repo_name = "toolbelt")
 bazel_dep(name = "subspace", version = "3.2.2")
 
 # The following are not in the BCR; fetch releases from GitHub.
-bazel_dep(name = "phaser", version = "2.1.2")
-archive_override(
+# Phaser is pinned to the adastra-fixes branch of dallison/phaser (after
+# 3.2.0), which generates code without protoc, can leave out the PhaserBank,
+# and supports recursive messages.  Replace with a versioned bazel_dep once
+# that branch is released.
+bazel_dep(name = "phaser", version = "3.2.0")
+git_override(
     module_name = "phaser",
-    integrity = "sha256-v1otsz4wb6xIs6hAwAwimltSoJYFiNK7GFbTInpH0Rw=",
-    strip_prefix = "phaser-2.1.2",
-    urls = ["https://github.com/dallison/phaser/archive/refs/tags/2.1.2.tar.gz"],
+    commit = "d0ad31053afa95d4473f4689a9faf7bcf4826283",
+    remote = "https://github.com/dallison/phaser",
 )
 
 bazel_dep(name = "retro", version = "1.1.0")

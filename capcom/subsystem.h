@@ -23,6 +23,7 @@
 #include "common/states.h"
 #include "common/vars.h"
 #include "proto/capcom.pb.h"
+#include "proto/message_util.h"
 #include "proto/event.pb.h"
 #include "proto/stream.pb.h"
 #include "stagezero/client/client.h"
@@ -179,7 +180,7 @@ public:
 protected:
   void ParseOptions(const stagezero::config::ProcessOptions &options);
   void ParseStreams(
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams);
 
   Capcom &capcom_;
@@ -232,7 +233,7 @@ public:
   StaticProcess(
       Capcom &capcom, std::string name, const std::string &compute,
       std::string executable, const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams);
   absl::Status Launch(Subsystem *subsystem, co::Coroutine *c) override;
 
@@ -245,7 +246,7 @@ public:
   Zygote(
       Capcom &capcom, std::string name, const std::string &compute,
       std::string executable, const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams)
       : StaticProcess(capcom, name, compute, executable, options, streams),
         virtual_process_user_(options.virtual_process_user()),
@@ -264,7 +265,7 @@ public:
       Capcom &capcom, std::string name, const std::string &compute,
       std::string zygote_name, std::string dso, std::string main_func,
       const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams);
   absl::Status Launch(Subsystem *subsystem, co::Coroutine *c) override;
   bool IsVirtual() const override { return true; }
@@ -291,21 +292,21 @@ public:
   absl::Status AddStaticProcess(
       const stagezero::config::StaticProcess &proc,
       const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams,
       const std::string &compute, int max_restarts, co::Coroutine *c);
 
   absl::Status AddZygote(
       const stagezero::config::StaticProcess &proc,
       const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams,
       const std::string &compute, int max_restarts, co::Coroutine *c);
 
   absl::Status AddVirtualProcess(
       const stagezero::config::VirtualProcess &proc,
       const stagezero::config::ProcessOptions &options,
-      const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+      const adastra::RepeatedMessages<stagezero::proto::StreamControl>
           &streams,
       const std::string &compute, int max_restarts, co::Coroutine *c);
 

@@ -1,4 +1,5 @@
 #include "stagezero/parameters/parameters.h"
+#include "proto/message_util.h"
 #include "toolbelt/hexdump.h"
 
 namespace stagezero {
@@ -45,7 +46,7 @@ absl::Status Parameters::SetParameter(const std::string &name,
 
   if (!resp.set_parameter().error().empty()) {
     return absl::InternalError("Failed to set parameter: " +
-                               resp.set_parameter().error());
+                               std::string(resp.set_parameter().error()));
   }
   return absl::OkStatus();
 }
@@ -65,7 +66,7 @@ absl::Status Parameters::DeleteParameter(const std::string &name,
 
   if (!resp.delete_parameter().error().empty()) {
     return absl::InternalError("Failed to delete parameter: " +
-                               resp.delete_parameter().error());
+                               std::string(resp.delete_parameter().error()));
   }
   return absl::OkStatus();
 }
@@ -85,11 +86,11 @@ Parameters::ListParameters(co::Coroutine *c) {
 
   if (!resp.list_parameters().error().empty()) {
     return absl::InternalError("Failed to list parameters: " +
-                               resp.list_parameters().error());
+                               std::string(resp.list_parameters().error()));
   }
   std::vector<std::string> names;
   for (const auto &name : resp.list_parameters().names()) {
-    names.push_back(name);
+    names.emplace_back(name);
   }
   return names;
 }
@@ -109,7 +110,7 @@ Parameters::GetAllParameters(co::Coroutine *c) {
 
   if (!resp.get_all_parameters().error().empty()) {
     return absl::InternalError("Failed to get all parameters: " +
-                               resp.get_all_parameters().error());
+                               std::string(resp.get_all_parameters().error()));
   }
   std::vector<std::shared_ptr<adastra::parameters::ParameterNode>> params;
   for (const auto &param : resp.get_all_parameters().parameters()) {
@@ -135,7 +136,7 @@ Parameters::GetParameter(const std::string &name, co::Coroutine *c) {
 
   if (!resp.get_parameter().error().empty()) {
     return absl::InternalError("Failed to get parameter: " +
-                               resp.get_parameter().error());
+                               std::string(resp.get_parameter().error()));
   }
   adastra::parameters::Value value;
   value.FromProto(resp.get_parameter().value());
@@ -157,7 +158,7 @@ absl::StatusOr<bool> Parameters::HasParameter(const std::string &name,
 
   if (!resp.has_parameter().error().empty()) {
     return absl::InternalError("Failed to check for parameter: " +
-                               resp.has_parameter().error());
+                               std::string(resp.has_parameter().error()));
   }
   return resp.has_parameter().has();
 }
@@ -220,7 +221,7 @@ absl::Status Parameters::SendRequestReceiveResponse(
     const adastra::proto::parameters::Request &req,
     adastra::proto::parameters::Response &resp, co::Coroutine *c) {
   {
-    uint64_t len = req.ByteSizeLong();
+    uint64_t len = adastra::SerializedSize(req);
     std::vector<char> buffer(len + sizeof(uint32_t));
     char *buf = buffer.data() + 4;
     if (!req.SerializeToArray(buf, uint32_t(len))) {

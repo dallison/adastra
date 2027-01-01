@@ -120,7 +120,7 @@ template <typename InitResponse>
 toolbelt::SocketAddress GetEventChannel(const toolbelt::SocketAddress &server,
                                         const InitResponse &response) {
   if (server.Type() == toolbelt::SocketAddress::kAddressUnix) {
-    return response.event_socket();
+    return std::string(response.event_socket());
   }
   toolbelt::InetAddress addr = server.GetInetAddress();
   addr.SetPort(response.event_port());

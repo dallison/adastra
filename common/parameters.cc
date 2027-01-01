@@ -1,4 +1,5 @@
 #include "common/parameters.h"
+#include "proto/message_util.h"
 
 namespace adastra::parameters {
 
@@ -288,7 +289,12 @@ void Value::ToProto(adastra::proto::parameters::Value *dest) const {
     dest->set_string_value(GetString());
     break;
   case Type::kBytes:
+#if defined(ADASTRA_USE_PHASER)
+    dest->set_bytes_value(
+        std::string_view(GetBytes().data(), GetBytes().size()));
+#else
     dest->set_bytes_value(GetBytes().data(), GetBytes().size());
+#endif
     break;
   case Type::kTime:
     dest->mutable_time_value()->set_seconds(GetTime().tv_sec);
@@ -297,17 +303,23 @@ void Value::ToProto(adastra::proto::parameters::Value *dest) const {
   case Type::kList: {
     auto list = dest->mutable_list_value();
     for (const Value &v : GetList()) {
-      v.ToProto(list->add_values());
+      v.ToProto(adastra::MessagePtr(list->add_values()));
     }
     break;
   }
   case Type::kMap: {
     auto map = dest->mutable_map_value();
     for (const auto & [ key, v ] : GetMap()) {
+#if defined(ADASTRA_USE_PHASER)
+      auto entry = map->add_values();
+      entry.set_key(key);
+      v.ToProto(entry.mutable_value());
+#else
       auto *entry = map->mutable_values();
       adastra::proto::parameters::Value value;
       v.ToProto(&value);
       (*entry)[key] = value;
+#endif
     }
     break;
   }
@@ -316,32 +328,32 @@ void Value::ToProto(adastra::proto::parameters::Value *dest) const {
 
 void Value::FromProto(const adastra::proto::parameters::Value &proto) {
   switch (proto.value_case()) {
-  case adastra::proto::parameters::Value::kInt32Value:
+  case adastra::proto::parameters::Value::kInt32ValueFieldNumber:
     *this = proto.int32_value();
     break;
-  case adastra::proto::parameters::Value::kInt64Value:
+  case adastra::proto::parameters::Value::kInt64ValueFieldNumber:
     *this = proto.int64_value();
     break;
-  case adastra::proto::parameters::Value::kDoubleValue:
+  case adastra::proto::parameters::Value::kDoubleValueFieldNumber:
     *this = proto.double_value();
     break;
-  case adastra::proto::parameters::Value::kBoolValue:
+  case adastra::proto::parameters::Value::kBoolValueFieldNumber:
     *this = proto.bool_value();
     break;
-  case adastra::proto::parameters::Value::kStringValue:
-    *this = proto.string_value();
+  case adastra::proto::parameters::Value::kStringValueFieldNumber:
+    *this = std::string(proto.string_value());
     break;
-  case adastra::proto::parameters::Value::kBytesValue:
-    *this = proto.bytes_value();
+  case adastra::proto::parameters::Value::kBytesValueFieldNumber:
+    *this = std::string(proto.bytes_value());
     break;
-  case adastra::proto::parameters::Value::kTimeValue: {
+  case adastra::proto::parameters::Value::kTimeValueFieldNumber: {
     struct timespec ts;
     ts.tv_sec = proto.time_value().seconds();
     ts.tv_nsec = proto.time_value().nanos();
     *this = ts;
     break;
   }
-  case adastra::proto::parameters::Value::kListValue: {
+  case adastra::proto::parameters::Value::kListValueFieldNumber: {
     std::vector<Value> list;
     for (const auto &v : proto.list_value().values()) {
       Value value;
@@ -351,12 +363,17 @@ void Value::FromProto(const adastra::proto::parameters::Value &proto) {
     *this = list;
     break;
   }
-  case adastra::proto::parameters::Value::kMapValue: {
+  case adastra::proto::parameters::Value::kMapValueFieldNumber: {
     std::map<std::string, Value> map;
     for (const auto &entry : proto.map_value().values()) {
       Value value;
+#if defined(ADASTRA_USE_PHASER)
+      value.FromProto(entry.value());
+      map[std::string(entry.key())] = value;
+#else
       value.FromProto(entry.second);
       map[entry.first] = value;
+#endif
     }
     *this = map;
     break;

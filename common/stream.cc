@@ -19,7 +19,7 @@ void Terminal::FromProto(const stagezero::proto::Terminal &src) {
 }
 
 absl::Status ValidateStreams(
-    google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const RepeatedMessages<stagezero::proto::StreamControl> &
         streams) {
   for (auto &stream : streams) {
 
@@ -77,7 +77,7 @@ absl::Status Stream::FromProto(const stagezero::proto::StreamControl &src) {
     break;
   case stagezero::proto::StreamControl::FILENAME:
     disposition = Stream::Disposition::kFile;
-    data = src.filename();
+    data = std::string(src.filename());
     break;
   case stagezero::proto::StreamControl::FD:
     disposition = Stream::Disposition::kFd;
