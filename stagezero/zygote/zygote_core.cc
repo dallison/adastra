@@ -295,8 +295,9 @@ absl::Status ZygoteCore::SetUpChildAsRoot(const control::SpawnRequest &req) {
   // and the target user can't write cgroup.procs.
   if (!req.cgroup().empty()) {
     if (absl::Status status =
-            stagezero::AddToCgroup(req.name(), req.cgroup(), getpid(),
-                                   req.cgroup_root_dir(), logger_);
+            stagezero::AddToCgroup(std::string(req.name()),
+                                   std::string(req.cgroup()), getpid(),
+                                   std::string(req.cgroup_root_dir()), logger_);
         !status.ok()) {
       return status;
     }
@@ -354,7 +355,8 @@ absl::Status ZygoteCore::SetUpChildAsRoot(const control::SpawnRequest &req) {
   gid_t gid = 0;
   std::vector<gid_t> groups;
   if (!req.user().empty()) {
-    struct passwd *pw = getpwnam(req.user().c_str());
+    const std::string user(req.user());
+    struct passwd *pw = getpwnam(user.c_str());
     if (pw == nullptr) {
       return absl::InternalError(
           absl::StrFormat("Unknown user %s", req.user()));
@@ -362,11 +364,10 @@ absl::Status ZygoteCore::SetUpChildAsRoot(const control::SpawnRequest &req) {
     uid = pw->pw_uid;
     gid = pw->pw_gid;
     int ngroups = 0;
-    getgrouplist(req.user().c_str(), gid, nullptr, &ngroups);
+    getgrouplist(user.c_str(), gid, nullptr, &ngroups);
     if (ngroups > 0) {
       groups.resize(ngroups);
-      if (getgrouplist(req.user().c_str(), gid, groups.data(), &ngroups) ==
-          -1) {
+      if (getgrouplist(user.c_str(), gid, groups.data(), &ngroups) == -1) {
         return absl::InternalError(absl::StrFormat(
             "Failed to get the groups of user %s", req.user()));
       }
@@ -374,7 +375,7 @@ absl::Status ZygoteCore::SetUpChildAsRoot(const control::SpawnRequest &req) {
     }
   }
   if (!req.group().empty()) {
-    struct group *gr = getgrnam(req.group().c_str());
+    struct group *gr = getgrnam(std::string(req.group()).c_str());
     if (gr == nullptr) {
       return absl::InternalError(
           absl::StrFormat("Unknown group %s", req.group()));
@@ -400,7 +401,8 @@ absl::Status ZygoteCore::SetUpChildAsRoot(const control::SpawnRequest &req) {
     drop_gid_cap = true;
     drop_uid_cap = true;
 
-    for (auto cap : req.capabilities().capabilities()) {
+    for (const auto &capability : req.capabilities().capabilities()) {
+      const std::string cap(capability);
       int cap_number = 0;
       auto number_or_status = adastra::CapabilitySet::CapabilityFromString(cap);
       if (number_or_status.ok()) {
