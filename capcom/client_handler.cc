@@ -60,7 +60,11 @@ absl::Status ClientHandler::SendParameterDeleteEvent(const std::string &name) {
   }
   auto event = std::make_shared<adastra::proto::Event>();
   auto p = event->mutable_parameter();
+#if defined(ADASTRA_USE_PHASER)
+  p->set_delete(name);
+#else
   p->set_delete_(name);
+#endif
   return QueueEvent(std::move(event));
 }
 
@@ -70,7 +74,7 @@ ClientHandler::SendTelemetryEvent(const adastra::proto::TelemetryEvent &event) {
     return absl::OkStatus();
   }
   auto e = std::make_shared<adastra::proto::Event>();
-  *e->mutable_telemetry() = event;
+  adastra::CopyMessage(event, e->mutable_telemetry());
   return QueueEvent(std::move(e));
 }
 
@@ -225,7 +229,7 @@ void ClientHandler::HandleInit(const proto::InitRequest &req,
                                proto::InitResponse *response,
                                co::Coroutine *c) {
   absl::StatusOr<toolbelt::SocketAddress> s = Init(
-      req.client_name(), req.event_mask(),
+      std::string(req.client_name()), req.event_mask(),
       []() -> absl::Status { return absl::OkStatus(); }, c);
   if (!s.ok()) {
     response->set_error(s.status().ToString());
@@ -240,7 +244,7 @@ void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
   const stagezero::config::Compute &compute = req.compute();
   toolbelt::SocketAddress compute_addr;
   if (!compute.unix_socket().empty()) {
-    compute_addr = compute.unix_socket();
+    compute_addr = std::string(compute.unix_socket());
   } else {
     struct sockaddr_in addr = {
 #if defined(__APPLE__)
@@ -257,13 +261,14 @@ void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
   }
 
   std::map<std::string, std::shared_ptr<Cgroup>> cgroups;
-  for (auto &cg : compute.cgroups()) {
+  for (const auto &cg : compute.cgroups()) {
     Cgroup cgroup;
     cgroup.FromProto(cg);
     cgroups.emplace(cgroup.name, std::make_shared<Cgroup>(std::move(cgroup)));
   }
-  Compute c2 = {compute.name(), compute_addr, std::move(cgroups)};
-  auto [compute_ptr, ok] = capcom_.AddCompute(compute.name(), c2);
+  const std::string compute_name(compute.name());
+  Compute c2 = {compute_name, compute_addr, std::move(cgroups)};
+  auto [compute_ptr, ok] = capcom_.AddCompute(compute_name, c2);
   if (!ok) {
     response->set_error(
         absl::StrFormat("Failed to add compute %s", compute.name()));
@@ -274,7 +279,7 @@ void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
   // it open.
   if (req.connection_policy() == proto::AddComputeRequest::STATIC) {
     capcom_.AddUmbilical(compute_ptr, true);
-    if (absl::Status status = capcom_.ConnectUmbilical(compute.name(), c);
+    if (absl::Status status = capcom_.ConnectUmbilical(compute_name, c);
         !status.ok()) {
       response->set_error(absl::StrFormat("Failed to connect to compute %s: %s",
                                           compute.name(), status.ToString()));
@@ -285,7 +290,8 @@ void ClientHandler::HandleAddCompute(const proto::AddComputeRequest &req,
 void ClientHandler::HandleRemoveCompute(const proto::RemoveComputeRequest &req,
                                         proto::RemoveComputeResponse *response,
                                         co::Coroutine *c) {
-  if (absl::Status status = capcom_.RemoveCompute(req.name()); !status.ok()) {
+  if (absl::Status status = capcom_.RemoveCompute(std::string(req.name()));
+      !status.ok()) {
     response->set_error(
         absl::StrFormat("Failed to remove compute %s", req.name()));
   }
@@ -295,7 +301,9 @@ void ClientHandler::HandleListComputes(const proto::ListComputesRequest &req,
                                        proto::ListComputesResponse *response,
                                        co::Coroutine *c) {
   const auto computes = capcom_.ListComputes();
-  *(response->mutable_computes()) = {computes.cbegin(), computes.cend()};
+  for (const auto &compute : computes) {
+    response->add_computes(compute);
+  }
 }
 
 void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
@@ -304,8 +312,8 @@ void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
   // Validate the children.
   std::vector<std::shared_ptr<Subsystem>> children;
   children.reserve(req.children_size());
-  for (auto &child_name : req.children()) {
-    auto child = capcom_.FindSubsystem(child_name);
+  for (const auto &child_name : req.children()) {
+    auto child = capcom_.FindSubsystem(std::string(child_name));
     if (child == nullptr) {
       response->set_error(
           absl::StrFormat("Unknown child subsystem %s", child_name));
@@ -315,12 +323,13 @@ void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
   }
 
   std::vector<Variable> vars;
-  for (auto &var : req.vars()) {
-    vars.push_back(
-        {.name = var.name(), .value = var.value(), .exported = var.exported()});
+  for (const auto &var : req.vars()) {
+    vars.push_back({.name = std::string(var.name()),
+                    .value = std::string(var.value()),
+                    .exported = var.exported()});
   }
   std::vector<Stream> streams;
-  for (auto &s : req.streams()) {
+  for (const auto &s : req.streams()) {
     Stream stream;
     if (absl::Status status = stream.FromProto(s); !status.ok()) {
       response->set_error(status.ToString());
@@ -342,13 +351,13 @@ void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
     break;
   }
   auto subsystem = std::make_shared<Subsystem>(
-      req.name(), capcom_, std::move(vars), std::move(streams),
+      std::string(req.name()), capcom_, std::move(vars), std::move(streams),
       req.max_restarts(), req.critical(), restart_policy);
 
   // Add the processes to the subsystem.
-  for (auto &proc : req.processes()) {
+  for (const auto &proc : req.processes()) {
     const std::shared_ptr<Compute> compute =
-        capcom_.FindCompute(proc.compute());
+        capcom_.FindCompute(std::string(proc.compute()));
     if (compute == nullptr) {
       response->set_error(absl::StrFormat(
           "No such compute %s for process %s (have you added it?)",
@@ -405,7 +414,7 @@ void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
   }
 
   // All OK, add the subsystem now.
-  if (!capcom_.AddSubsystem(req.name(), subsystem)) {
+  if (!capcom_.AddSubsystem(std::string(req.name()), subsystem)) {
     response->set_error(absl::StrFormat(
         "Failed to add subsystem %s; already exists", req.name()));
     return;
@@ -425,7 +434,8 @@ void ClientHandler::HandleAddSubsystem(const proto::AddSubsystemRequest &req,
 void ClientHandler::HandleRemoveSubsystem(
     const proto::RemoveSubsystemRequest &req,
     proto::RemoveSubsystemResponse *response, co::Coroutine *c) {
-  std::shared_ptr<Subsystem> subsystem = capcom_.FindSubsystem(req.subsystem());
+  std::shared_ptr<Subsystem> subsystem =
+      capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -444,7 +454,8 @@ void ClientHandler::HandleRemoveSubsystem(
 void ClientHandler::HandleStartSubsystem(
     const proto::StartSubsystemRequest &req,
     proto::StartSubsystemResponse *response, co::Coroutine *c) {
-  std::shared_ptr<Subsystem> subsystem = capcom_.FindSubsystem(req.subsystem());
+  std::shared_ptr<Subsystem> subsystem =
+      capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -506,7 +517,8 @@ void ClientHandler::HandleStartSubsystem(
 void ClientHandler::HandleStopSubsystem(const proto::StopSubsystemRequest &req,
                                         proto::StopSubsystemResponse *response,
                                         co::Coroutine *c) {
-  std::shared_ptr<Subsystem> subsystem = capcom_.FindSubsystem(req.subsystem());
+  std::shared_ptr<Subsystem> subsystem =
+      capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -528,7 +540,8 @@ void ClientHandler::HandleStopSubsystem(const proto::StopSubsystemRequest &req,
 void ClientHandler::HandleRestartSubsystem(
     const proto::RestartSubsystemRequest &req,
     proto::RestartSubsystemResponse *response, co::Coroutine *c) {
-  std::shared_ptr<Subsystem> subsystem = capcom_.FindSubsystem(req.subsystem());
+  std::shared_ptr<Subsystem> subsystem =
+      capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -547,7 +560,8 @@ void ClientHandler::HandleRestartSubsystem(
 void ClientHandler::HandleRestartProcesses(
     const proto::RestartProcessesRequest &req,
     proto::RestartProcessesResponse *response, co::Coroutine *c) {
-  std::shared_ptr<Subsystem> subsystem = capcom_.FindSubsystem(req.subsystem());
+  std::shared_ptr<Subsystem> subsystem =
+      capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -555,8 +569,8 @@ void ClientHandler::HandleRestartProcesses(
   }
   auto message = std::make_shared<Message>(
       Message{.code = Message::kRestartProcesses, .client_id = id_});
-  for (auto &process : req.processes()) {
-    std::shared_ptr<Process> p = subsystem->FindProcessName(process);
+  for (const auto &process : req.processes()) {
+    std::shared_ptr<Process> p = subsystem->FindProcessName(std::string(process));
     if (p == nullptr) {
       response->set_error(absl::StrFormat("No such process %s in subsystem %s",
                                           process, req.subsystem()));
@@ -577,8 +591,7 @@ void ClientHandler::HandleGetSubsystems(const proto::GetSubsystemsRequest &req,
                                         co::Coroutine *c) {
   std::vector<Subsystem *> subsystems = capcom_.GetSubsystems();
   for (auto subsystem : subsystems) {
-    auto *s = response->add_subsystems();
-    subsystem->BuildStatus(s);
+    subsystem->BuildStatus(adastra::MessagePtr(response->add_subsystems()));
   }
 }
 
@@ -587,15 +600,15 @@ void ClientHandler::HandleGetAlarms(const proto::GetAlarmsRequest &req,
                                     co::Coroutine *c) {
   std::vector<Alarm> alarms = capcom_.GetAlarms();
   for (auto &alarm : alarms) {
-    auto *a = response->add_alarms();
-    alarm.ToProto(a);
+    alarm.ToProto(adastra::MessagePtr(response->add_alarms()));
   }
 }
 
 void ClientHandler::HandleAbort(const proto::AbortRequest &req,
                                 proto::AbortResponse *response,
                                 co::Coroutine *c) {
-  if (absl::Status status = capcom_.Abort(req.reason(), req.emergency(), c);
+  if (absl::Status status =
+          capcom_.Abort(std::string(req.reason()), req.emergency(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -609,7 +622,11 @@ absl::Status ClientHandler::SendOutputEvent(const std::string &process, int fd,
   auto event = std::make_shared<adastra::proto::Event>();
   auto output = event->mutable_output();
   output->set_process_id(process);
+#if defined(ADASTRA_USE_PHASER)
+  output->set_data(std::string_view(data, len));
+#else
   output->set_data(data, len);
+#endif
   output->set_fd(fd);
   return QueueEvent(std::move(event));
 }
@@ -617,8 +634,8 @@ absl::Status ClientHandler::SendOutputEvent(const std::string &process, int fd,
 void ClientHandler::HandleAddGlobalVariable(
     const proto::AddGlobalVariableRequest &req,
     proto::AddGlobalVariableResponse *response, co::Coroutine *c) {
-  Variable var = {.name = req.var().name(),
-                  .value = req.var().value(),
+  Variable var = {.name = std::string(req.var().name()),
+                  .value = std::string(req.var().value()),
                   .exported = req.var().exported()};
   if (absl::Status status = capcom_.AddGlobalVariable(std::move(var), c);
       !status.ok()) {
@@ -629,14 +646,14 @@ void ClientHandler::HandleAddGlobalVariable(
 void ClientHandler::HandleInput(const proto::InputRequest &req,
                                 proto::InputResponse *response,
                                 co::Coroutine *c) {
-  auto subsystem = capcom_.FindSubsystem(req.subsystem());
+  auto subsystem = capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
     return;
   }
-  if (absl::Status status =
-          subsystem->SendInput(req.process(), req.fd(), req.data(), c);
+  if (absl::Status status = subsystem->SendInput(
+          std::string(req.process()), req.fd(), std::string(req.data()), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -645,13 +662,14 @@ void ClientHandler::HandleInput(const proto::InputRequest &req,
 void ClientHandler::HandleCloseFd(const proto::CloseFdRequest &req,
                                   proto::CloseFdResponse *response,
                                   co::Coroutine *c) {
-  auto subsystem = capcom_.FindSubsystem(req.subsystem());
+  auto subsystem = capcom_.FindSubsystem(std::string(req.subsystem()));
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
     return;
   }
-  if (absl::Status status = subsystem->CloseFd(req.process(), req.fd(), c);
+  if (absl::Status status =
+          subsystem->CloseFd(std::string(req.process()), req.fd(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -659,8 +677,8 @@ void ClientHandler::HandleCloseFd(const proto::CloseFdRequest &req,
 void ClientHandler::HandleFreezeCgroup(const proto::FreezeCgroupRequest &req,
                                        proto::FreezeCgroupResponse *response,
                                        co::Coroutine *c) {
-  if (absl::Status status =
-          capcom_.FreezeCgroup(req.compute(), req.cgroup(), c);
+  if (absl::Status status = capcom_.FreezeCgroup(std::string(req.compute()),
+                                                 std::string(req.cgroup()), c);
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -671,7 +689,8 @@ void ClientHandler::HandleThawCgroup(const proto::ThawCgroupRequest &req,
                                      proto::ThawCgroupResponse *response,
                                      co::Coroutine *c) {
 
-  if (absl::Status status = capcom_.ThawCgroup(req.compute(), req.cgroup(), c);
+  if (absl::Status status = capcom_.ThawCgroup(std::string(req.compute()),
+                                               std::string(req.cgroup()), c);
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -681,7 +700,8 @@ void ClientHandler::HandleThawCgroup(const proto::ThawCgroupRequest &req,
 void ClientHandler::HandleKillCgroup(const proto::KillCgroupRequest &req,
                                      proto::KillCgroupResponse *response,
                                      co::Coroutine *c) {
-  if (absl::Status status = capcom_.KillCgroup(req.compute(), req.cgroup(), c);
+  if (absl::Status status = capcom_.KillCgroup(std::string(req.compute()),
+                                               std::string(req.cgroup()), c);
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -693,7 +713,8 @@ void ClientHandler::HandleSetParameter(const proto::SetParameterRequest &req,
                                        co::Coroutine *c) {
   parameters::Value v;
   v.FromProto(req.value());
-  if (absl::Status status = capcom_.SetParameter(req.name(), v, c);
+  if (absl::Status status =
+          capcom_.SetParameter(std::string(req.name()), v, c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -703,8 +724,8 @@ void ClientHandler::HandleDeleteParameters(
     const proto::DeleteParametersRequest &req,
     proto::DeleteParametersResponse *response, co::Coroutine *c) {
   std::vector<std::string> names;
-  for (auto &name : req.names()) {
-    names.push_back(name);
+  for (const auto &name : req.names()) {
+    names.emplace_back(name);
   }
   if (absl::Status status = capcom_.DeleteParameters(names, c); !status.ok()) {
     response->set_error(status.ToString());
@@ -715,8 +736,8 @@ void ClientHandler::HandleGetParameters(const proto::GetParametersRequest &req,
                                         proto::GetParametersResponse *response,
                                         co::Coroutine *c) {
   std::vector<std::string> names;
-  for (auto &name : req.names()) {
-    names.push_back(name);
+  for (const auto &name : req.names()) {
+    names.emplace_back(name);
   }
   absl::StatusOr<std::vector<parameters::Parameter>> status =
       capcom_.GetParameters(names);
@@ -725,7 +746,7 @@ void ClientHandler::HandleGetParameters(const proto::GetParametersRequest &req,
     return;
   }
   for (auto &p : status.value()) {
-    auto *param = response->add_parameters();
+    auto param = response->add_parameters();
     param->set_name(p.name);
     p.value.ToProto(param->mutable_value());
   }
@@ -736,10 +757,10 @@ void ClientHandler::HandleUploadParameters(
     proto::UploadParametersResponse *response, co::Coroutine *c) {
   std::vector<parameters::Parameter> params;
 
-  for (auto &p : req.parameters()) {
+  for (const auto &p : req.parameters()) {
     parameters::Value v;
     v.FromProto(p.value());
-    params.push_back({p.name(), std::move(v)});
+    params.push_back({std::string(p.name()), std::move(v)});
   }
 
   if (absl::Status status = capcom_.SetAllParameters(params); !status.ok()) {
@@ -764,7 +785,7 @@ void ClientHandler::HandleAddCgroup(const proto::AddCgroupRequest &req,
   cgroup.FromProto(req.cgroup());
 
   if (absl::Status status =
-          capcom_.AddCgroup(req.compute(), cgroup, c);
+          capcom_.AddCgroup(std::string(req.compute()), cgroup, c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -782,8 +803,9 @@ void ClientHandler::HandleRemoveCgroups(const proto::RemoveCgroupsRequest &req,
         return;
       }
     } else {
-      for (auto &cgroup : req.cgroups()) {
-        if (absl::Status status = capcom_.RemoveCgroup("", cgroup, c);
+      for (const auto &cgroup : req.cgroups()) {
+        if (absl::Status status =
+                capcom_.RemoveCgroup("", std::string(cgroup), c);
             !status.ok()) {
           response->set_error(status.ToString());
           return;
@@ -794,16 +816,17 @@ void ClientHandler::HandleRemoveCgroups(const proto::RemoveCgroupsRequest &req,
   }
 
   // Apply to specified computes.
+  const std::string compute(req.compute());
   if (req.cgroups().empty()) {
-    if (absl::Status status = capcom_.RemoveAllCgroups(req.compute(), c);
+    if (absl::Status status = capcom_.RemoveAllCgroups(compute, c);
         !status.ok()) {
       response->set_error(status.ToString());
       return;
     }
   } else {
-    for (auto &cgroup : req.cgroups()) {
+    for (const auto &cgroup : req.cgroups()) {
       if (absl::Status status =
-              capcom_.RemoveCgroup(req.compute(), cgroup, c);
+              capcom_.RemoveCgroup(compute, std::string(cgroup), c);
           !status.ok()) {
         response->set_error(status.ToString());
         return;
@@ -821,36 +844,33 @@ void ClientHandler::HandleGetCgroups(const proto::GetCgroupsRequest &req,
       std::vector<CgroupAssignment> assignments =
           capcom_.ListCgroupAssignments("", "");
       for (auto &assignment : assignments) {
-        auto *a = response->add_cgroups();
-        assignment.ToProto(a);
+        assignment.ToProto(adastra::MessagePtr(response->add_cgroups()));
       }
     } else {
-      for (auto &cgroup : req.cgroups()) {
+      for (const auto &cgroup : req.cgroups()) {
         std::vector<CgroupAssignment> assignments =
-            capcom_.ListCgroupAssignments("", cgroup);
+            capcom_.ListCgroupAssignments("", std::string(cgroup));
         for (auto &assignment : assignments) {
-          auto *a = response->add_cgroups();
-          assignment.ToProto(a);
+          assignment.ToProto(adastra::MessagePtr(response->add_cgroups()));
         }
       }
     }
     return;
   }
   // Apply to specified computes.
+  const std::string compute(req.compute());
   if (req.cgroups().empty()) {
     std::vector<CgroupAssignment> assignments =
-        capcom_.ListCgroupAssignments(req.compute(), "");
+        capcom_.ListCgroupAssignments(compute, "");
     for (auto &assignment : assignments) {
-      auto *a = response->add_cgroups();
-      assignment.ToProto(a);
+      assignment.ToProto(adastra::MessagePtr(response->add_cgroups()));
     }
   } else {
-    for (auto &cgroup : req.cgroups()) {
+    for (const auto &cgroup : req.cgroups()) {
       std::vector<CgroupAssignment> assignments =
-          capcom_.ListCgroupAssignments(req.compute(), cgroup);
+          capcom_.ListCgroupAssignments(compute, std::string(cgroup));
       for (auto &assignment : assignments) {
-        auto *a = response->add_cgroups();
-        assignment.ToProto(a);
+        assignment.ToProto(adastra::MessagePtr(response->add_cgroups()));
       }
     }
   }

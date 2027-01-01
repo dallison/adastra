@@ -3,6 +3,7 @@
 // See LICENSE file for licensing information.
 // Portions of this file are contributed by General Motors.
 #include "capcom/client/client.h"
+#include "proto/message_util.h"
 #include "toolbelt/hexdump.h"
 
 namespace adastra::capcom::client {
@@ -57,7 +58,13 @@ absl::Status Client::AddCompute(const std::string &name,
   switch (addr.Type()) {
   case toolbelt::SocketAddress::kAddressInet: {
     in_addr ip_addr = addr.GetInetAddress().IpAddress();
+#if defined(ADASTRA_USE_PHASER)
+    compute->set_ip_addr(
+        std::string_view(reinterpret_cast<const char *>(&ip_addr),
+                         sizeof(ip_addr)));
+#else
     compute->set_ip_addr(&ip_addr, sizeof(ip_addr));
+#endif
     compute->set_port(addr.Port());
     break;
   }
@@ -80,8 +87,7 @@ absl::Status Client::AddCompute(const std::string &name,
   }
 
   for (auto &cgroup : cgroups) {
-    auto *cg = compute->add_cgroups();
-    cgroup.ToProto(cg);
+    cgroup.ToProto(adastra::MessagePtr(compute->add_cgroups()));
   }
 
   adastra::capcom::proto::Response resp;
@@ -164,7 +170,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
 
   // Add all static processes to the proto message.
   for (auto &sproc : options.static_processes) {
-    auto *proc = add->add_processes();
+    auto proc = add->add_processes();
     auto *opts = proc->mutable_options();
     opts->set_name(sproc.name);
     opts->set_description(sproc.description);
@@ -188,23 +194,21 @@ absl::Status Client::AddSubsystem(const std::string &name,
     proc->set_compute(sproc.compute);
     proc->set_max_restarts(sproc.max_restarts);
     for (auto &arg : sproc.args) {
-      auto *a = opts->add_args();
-      *a = arg;
+      opts->add_args(arg);
     }
     for (auto &var : sproc.vars) {
-      auto *v = opts->add_vars();
+      auto v = opts->add_vars();
       v->set_name(var.name);
       v->set_value(var.value);
       v->set_exported(var.exported);
     }
     for (auto &para : sproc.parameters) {
-      auto *p = opts->add_parameters();
+      auto p = opts->add_parameters();
       p->set_name(para.name);
       para.value.ToProto(p->mutable_value());
     }
     for (auto &stream : sproc.streams) {
-      auto *s = proc->add_streams();
-      stream.ToProto(s);
+      stream.ToProto(adastra::MessagePtr(proc->add_streams()));
     }
     SetKernelSchedulerPolicyAndCpuAffinity(sproc.kernel_scheduler_policy, sproc.cpus, opts);
     SetCapabilities(sproc.capabilities, opts);
@@ -212,7 +216,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
 
   // Add Zygotes.
   for (auto &z : options.zygotes) {
-    auto *proc = add->add_processes();
+    auto proc = add->add_processes();
     auto *opts = proc->mutable_options();
     opts->set_name(z.name);
     opts->set_description(z.description);
@@ -232,18 +236,16 @@ absl::Status Client::AddSubsystem(const std::string &name,
     proc->set_compute(z.compute);
     proc->set_max_restarts(z.max_restarts);
     for (auto &arg : z.args) {
-      auto *a = opts->add_args();
-      *a = arg;
+      opts->add_args(arg);
     }
     for (auto &var : z.vars) {
-      auto *v = opts->add_vars();
+      auto v = opts->add_vars();
       v->set_name(var.name);
       v->set_value(var.value);
       v->set_exported(var.exported);
     }
     for (auto &stream : z.streams) {
-      auto *s = proc->add_streams();
-      stream.ToProto(s);
+      stream.ToProto(adastra::MessagePtr(proc->add_streams()));
     }
     SetKernelSchedulerPolicyAndCpuAffinity(z.kernel_scheduler_policy, z.cpus, opts);
     SetCapabilities(z.capabilities, opts);
@@ -251,7 +253,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
 
   // Add all virtual processes to the proto message.
   for (auto &vproc : options.virtual_processes) {
-    auto *proc = add->add_processes();
+    auto proc = add->add_processes();
     auto *opts = proc->mutable_options();
     opts->set_name(vproc.name);
     opts->set_description(vproc.description);
@@ -275,23 +277,21 @@ absl::Status Client::AddSubsystem(const std::string &name,
     proc->set_compute(vproc.compute);
     proc->set_max_restarts(vproc.max_restarts);
     for (auto &arg : vproc.args) {
-      auto *a = opts->add_args();
-      *a = arg;
+      opts->add_args(arg);
     }
     for (auto &var : vproc.vars) {
-      auto *v = opts->add_vars();
+      auto v = opts->add_vars();
       v->set_name(var.name);
       v->set_value(var.value);
       v->set_exported(var.exported);
     }
     for (auto &para : vproc.parameters) {
-      auto *p = opts->add_parameters();
+      auto p = opts->add_parameters();
       p->set_name(para.name);
       para.value.ToProto(p->mutable_value());
     }
     for (auto &stream : vproc.streams) {
-      auto *s = proc->add_streams();
-      stream.ToProto(s);
+      stream.ToProto(adastra::MessagePtr(proc->add_streams()));
     }
     SetKernelSchedulerPolicyAndCpuAffinity(vproc.kernel_scheduler_policy, vproc.cpus, opts);
     SetCapabilities(vproc.capabilities, opts);
@@ -299,7 +299,7 @@ absl::Status Client::AddSubsystem(const std::string &name,
 
   // Variables.
   for (auto &var : options.vars) {
-    auto *v = add->add_vars();
+    auto v = add->add_vars();
     v->set_name(var.name);
     v->set_value(var.value);
     v->set_exported(var.exported);
@@ -307,20 +307,17 @@ absl::Status Client::AddSubsystem(const std::string &name,
 
   // Streams.
   for (auto &stream : options.streams) {
-    auto *s = add->add_streams();
-    stream.ToProto(s);
+    stream.ToProto(adastra::MessagePtr(add->add_streams()));
   }
 
   // Args.
   for (auto &arg : options.args) {
-    auto *a = add->add_args();
-    *a = arg;
+    add->add_args(arg);
   }
 
   // Children.
   for (auto &child : options.children) {
-    auto *ch = add->add_children();
-    *ch = child;
+    add->add_children(child);
   }
 
   add->set_max_restarts(options.max_restarts);
@@ -596,7 +593,7 @@ Client::GetSubsystems(co::Coroutine *c) {
 
   std::vector<SubsystemStatus> result(get_resp.subsystems_size());
   int index = 0;
-  for (auto &status : get_resp.subsystems()) {
+  for (const auto &status : get_resp.subsystems()) {
     if (absl::Status s = result[index].FromProto(status); !s.ok()) {
       return s;
     }
@@ -625,7 +622,7 @@ absl::StatusOr<std::vector<Alarm>> Client::GetAlarms(co::Coroutine *c) {
 
   std::vector<Alarm> result(get_resp.alarms_size());
   int index = 0;
-  for (auto &alarm : get_resp.alarms()) {
+  for (const auto &alarm : get_resp.alarms()) {
     result[index].FromProto(alarm);
     index++;
   }
@@ -825,9 +822,9 @@ Client::GetParameters(const std::vector<std::string> &names, co::Coroutine *co) 
 
   std::vector<parameters::Parameter> result;
   result.reserve(get_resp.parameters_size());
-  for (auto &param : get_resp.parameters()) {
+  for (const auto &param : get_resp.parameters()) {
     parameters::Parameter p;
-    p.name = param.name();
+    p.name = std::string(param.name());
     p.value.FromProto(param.value());
     result.push_back(std::move(p));
   }
@@ -843,7 +840,7 @@ Client::UploadParameters(const std::vector<parameters::Parameter> &params,
   adastra::capcom::proto::Request req;
   auto x = req.mutable_upload_parameters();
   for (auto &p : params) {
-    auto *param = x->add_parameters();
+    auto param = x->add_parameters();
     param->set_name(p.name);
     p.value.ToProto(param->mutable_value());
   }
@@ -961,7 +958,7 @@ absl::StatusOr<std::vector<CgroupAssignment>> Client::GetCgroups(
     }
     std::vector<CgroupAssignment> result;
     result.reserve(cgroup_resp.cgroups_size());
-    for (auto& assignment : cgroup_resp.cgroups()) {
+    for (const auto& assignment : cgroup_resp.cgroups()) {
         CgroupAssignment c;
         c.FromProto(assignment);
         result.push_back(std::move(c));

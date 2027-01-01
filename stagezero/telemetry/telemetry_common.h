@@ -6,9 +6,8 @@
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "co/coroutine.h"
+#include "proto/message_util.h"
 #include "toolbelt/fd.h"
-
-#include <google/protobuf/message_lite.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -45,10 +44,24 @@ struct TelemetrySocketPair {
 // inherits.
 absl::StatusOr<TelemetrySocketPair> CreateTelemetrySocketPair();
 
+// Validates that a serialized telemetry packet size is in (0, kMaxTelemetryMessageBytes].
+absl::Status CheckTelemetryPacketSize(size_t size);
+
 // Serializes one telemetry message into a packet.  Empty messages and messages
 // larger than kMaxTelemetryMessageBytes are rejected.
+template <typename Message>
 absl::StatusOr<std::vector<char>>
-SerializeTelemetryMessage(const google::protobuf::MessageLite &message);
+SerializeTelemetryMessage(const Message &message) {
+  const size_t size = adastra::SerializedSize(message);
+  if (absl::Status status = CheckTelemetryPacketSize(size); !status.ok()) {
+    return status;
+  }
+  std::vector<char> packet(size);
+  if (!message.SerializeToArray(packet.data(), int(size))) {
+    return absl::InternalError("Failed to serialize telemetry message");
+  }
+  return packet;
+}
 
 enum class TelemetrySendResult {
   kSent,
@@ -71,9 +84,15 @@ absl::Status SendTelemetryPacketBlocking(int fd, absl::Span<const char> packet,
                                          co::Coroutine *c = nullptr);
 
 // Serializes 'message' and sends it with SendTelemetryPacketBlocking.
-absl::Status
-SendTelemetryMessage(const google::protobuf::MessageLite &message, int fd,
-                     co::Coroutine *c = nullptr);
+template <typename Message>
+absl::Status SendTelemetryMessage(const Message &message, int fd,
+                                  co::Coroutine *c = nullptr) {
+  absl::StatusOr<std::vector<char>> packet = SerializeTelemetryMessage(message);
+  if (!packet.ok()) {
+    return packet.status();
+  }
+  return SendTelemetryPacketBlocking(fd, *packet, c);
+}
 
 enum class TelemetryReceiveState {
   kPacket,

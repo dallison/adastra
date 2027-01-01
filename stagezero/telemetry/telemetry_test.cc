@@ -22,13 +22,13 @@ adastra::proto::telemetry::Status MakeStatus(int exit_code) {
   adastra::proto::telemetry::Status status;
   adastra::proto::telemetry::ShutdownCommand payload;
   payload.set_exit_code(exit_code);
-  EXPECT_TRUE(status.mutable_status()->PackFrom(payload));
+  EXPECT_TRUE(adastra::PackAny(payload, status.mutable_status()));
   return status;
 }
 
 int ExitCode(const adastra::proto::telemetry::Status &status) {
   adastra::proto::telemetry::ShutdownCommand unpacked;
-  EXPECT_TRUE(status.status().UnpackTo(&unpacked));
+  EXPECT_TRUE(adastra::UnpackAny(status.status(), &unpacked));
   return unpacked.exit_code();
 }
 
@@ -144,7 +144,7 @@ public:
   absl::StatusOr<std::unique_ptr<TelemetryCommand>>
   ParseCommand(const adastra::proto::telemetry::Command &command) override {
     adastra::proto::telemetry::ShutdownCommand shutdown;
-    if (!command.command().UnpackTo(&shutdown)) {
+    if (!adastra::UnpackAny(command.command(), &shutdown)) {
       return nullptr;
     }
     return std::make_unique<RecordedCommand>(shutdown.exit_code());

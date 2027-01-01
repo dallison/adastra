@@ -55,17 +55,19 @@ absl::Status ClientHandler::HandleMessage(const control::Request &req,
     break;
 
   case control::Request::kLaunchStaticProcess:
-    HandleLaunchStaticProcess(std::move(req.launch_static_process()),
+    HandleLaunchStaticProcess(
+        adastra::CloneMessage(req.launch_static_process()),
                               resp.mutable_launch(), c);
     break;
 
   case control::Request::kLaunchZygote:
-    HandleLaunchZygote(std::move(req.launch_zygote()), resp.mutable_launch(),
-                       c);
+    HandleLaunchZygote(adastra::CloneMessage(req.launch_zygote()),
+                       resp.mutable_launch(), c);
     break;
 
   case control::Request::kLaunchVirtualProcess:
-    HandleLaunchVirtualProcess(std::move(req.launch_virtual_process()),
+    HandleLaunchVirtualProcess(
+        adastra::CloneMessage(req.launch_virtual_process()),
                                resp.mutable_launch(), c);
     break;
 
@@ -153,16 +155,17 @@ void ClientHandler::HandleInit(const control::InitRequest &req,
                                control::InitResponse *response,
                                co::Coroutine *c) {
   absl::StatusOr<toolbelt::SocketAddress> s =
-      Init(req.client_name(), req.event_mask(),
+      Init(std::string(req.client_name()), req.event_mask(),
            [this]() -> absl::Status { return SendConnectEvent(); }, c);
   if (!s.ok()) {
     response->set_error(s.status().ToString());
     return;
   }
-  stagezero_.compute_ = req.compute();
+  stagezero_.compute_ = std::string(req.compute());
   SetEventChannel(*s, response);
   // Add a "compute" global symbol.
-  stagezero_.global_symbols_.AddSymbol("compute", req.compute(), false);
+  stagezero_.global_symbols_.AddSymbol("compute", std::string(req.compute()),
+                                       false);
 }
 
 void ClientHandler::HandleLaunchStaticProcess(
@@ -301,7 +304,8 @@ void ClientHandler::HandleLaunchVirtualProcess(
 void ClientHandler::HandleStopProcess(const control::StopProcessRequest &req,
                                       control::StopProcessResponse *response,
                                       co::Coroutine *c) {
-  std::shared_ptr<Process> proc = stagezero_.FindProcess(req.process_id());
+  std::shared_ptr<Process> proc =
+      stagezero_.FindProcess(std::string(req.process_id()));
   if (proc == nullptr) {
     response->set_error(
         absl::StrFormat("No such process %s", req.process_id()));
@@ -317,13 +321,15 @@ void ClientHandler::HandleStopProcess(const control::StopProcessRequest &req,
 void ClientHandler::HandleInputData(const control::InputDataRequest &req,
                                     control::InputDataResponse *response,
                                     co::Coroutine *c) {
-  std::shared_ptr<Process> proc = stagezero_.FindProcess(req.process_id());
+  std::shared_ptr<Process> proc =
+      stagezero_.FindProcess(std::string(req.process_id()));
   if (proc == nullptr) {
     response->set_error(
         absl::StrFormat("No such process %s", req.process_id()));
     return;
   }
-  if (absl::Status status = proc->SendInput(req.fd(), req.data(), c);
+  if (absl::Status status =
+          proc->SendInput(req.fd(), std::string(req.data()), c);
       !status.ok()) {
     response->set_error(
         absl::StrFormat("Unable to send input data to process %s: %s",
@@ -334,7 +340,8 @@ void ClientHandler::HandleInputData(const control::InputDataRequest &req,
 void ClientHandler::HandleCloseProcessFileDescriptor(
     const control::CloseProcessFileDescriptorRequest &req,
     control::CloseProcessFileDescriptorResponse *response, co::Coroutine *c) {
-  std::shared_ptr<Process> proc = stagezero_.FindProcess(req.process_id());
+  std::shared_ptr<Process> proc =
+      stagezero_.FindProcess(std::string(req.process_id()));
   if (proc == nullptr) {
     response->set_error(
         absl::StrFormat("No such process %s", req.process_id()));
@@ -386,7 +393,11 @@ absl::Status ClientHandler::SendOutputEvent(const std::string& name,
   auto event = std::make_shared<control::Event>();
   auto output = event->mutable_output();
   output->set_process_id(process_id);
+#if defined(ADASTRA_USE_PHASER)
+  output->set_data(std::string_view(data, len));
+#else
   output->set_data(data, len);
+#endif
   output->set_fd(fd);
   output->set_name(name);
   return QueueEvent(std::move(event));
@@ -412,7 +423,11 @@ absl::Status ClientHandler::SendParameterDeleteEvent(const std::string &name) {
   }
   auto event = std::make_shared<control::Event>();
   auto p = event->mutable_parameter();
+#if defined(ADASTRA_USE_PHASER)
+  p->set_delete(name);
+#else
   p->set_delete_(name);
+#endif
   return QueueEvent(std::move(event));
 }
 
@@ -427,7 +442,7 @@ absl::Status ClientHandler::SendTelemetryStatusEvent(
   t->set_process_id(process_id);
   t->set_compute(compute);
   t->set_timestamp(toolbelt::Now());
-  *t->mutable_telemetry() = status;
+  adastra::CopyMessage(status, t->mutable_telemetry());
   return QueueEvent(std::move(event));
 }
 
@@ -471,13 +486,14 @@ void ClientHandler::TryRemoveProcess(std::shared_ptr<Process> proc) {
 void ClientHandler::HandleSetGlobalVariable(
     const control::SetGlobalVariableRequest &req,
     control::SetGlobalVariableResponse *response, co::Coroutine *c) {
-  stagezero_.global_symbols_.AddSymbol(req.name(), req.value(), req.exported());
+  stagezero_.global_symbols_.AddSymbol(
+      std::string(req.name()), std::string(req.value()), req.exported());
 }
 
 void ClientHandler::HandleGetGlobalVariable(
     const control::GetGlobalVariableRequest &req,
     control::GetGlobalVariableResponse *response, co::Coroutine *c) {
-  Symbol *sym = stagezero_.global_symbols_.FindSymbol(req.name());
+  Symbol *sym = stagezero_.global_symbols_.FindSymbol(std::string(req.name()));
   if (sym == nullptr) {
     response->set_error(absl::StrFormat("No such variable %s", req.name()));
     return;
@@ -491,10 +507,10 @@ void ClientHandler::HandleAbort(const control::AbortRequest &req,
                                 control::AbortResponse *response,
                                 co::Coroutine *c) {
   GetLogger().Log(toolbelt::LogLevel::kError, "Aborting all processes: %s",
-                  req.reason().c_str());
+                  std::string(req.reason()).c_str());
   stagezero_.KillAllProcesses(req.emergency(), c);
   GetLogger().Log(toolbelt::LogLevel::kError, "All processes aborted: %s",
-                  req.reason().c_str());
+                  std::string(req.reason()).c_str());
 }
 
 void ClientHandler::HandleAddCgroup(const control::AddCgroupRequest &req,
@@ -505,11 +521,12 @@ void ClientHandler::HandleAddCgroup(const control::AddCgroupRequest &req,
 
   // The early boot supervisor registers cgroups before capcom adds the same
   // ones, so adding a cgroup again with the same settings succeeds.
-  if (Cgroup *existing = stagezero_.FindCgroup(req.cgroup().name());
+  const std::string cgroup_name(req.cgroup().name());
+  if (Cgroup *existing = stagezero_.FindCgroup(cgroup_name);
       existing != nullptr && *existing == cgroup) {
     return;
   }
-  if (!stagezero_.AddCgroup(req.cgroup().name(), cgroup)) {
+  if (!stagezero_.AddCgroup(cgroup_name, cgroup)) {
     response->set_error(absl::StrFormat(
         "Failed to add cgroup '%s' as it already exists", req.cgroup().name()));
     return;
@@ -526,8 +543,9 @@ void ClientHandler::HandleRemoveCgroup(const control::RemoveCgroupRequest &req,
                                        co::Coroutine *c) {
   // A cgroup that still has processes in it, such as daemons started by the
   // early boot supervisor, stays in place and registered.
+  const std::string cgroup_name(req.cgroup());
   absl::StatusOr<bool> occupied =
-      CgroupHasOccupants(req.cgroup(), stagezero_.cgroup_root_dir_);
+      CgroupHasOccupants(cgroup_name, stagezero_.cgroup_root_dir_);
   if (!occupied.ok()) {
     response->set_error(absl::StrFormat("Failed to inspect cgroup %s: %s",
                                         req.cgroup(),
@@ -538,16 +556,16 @@ void ClientHandler::HandleRemoveCgroup(const control::RemoveCgroupRequest &req,
     GetLogger().Log(toolbelt::LogLevel::kInfo,
                     "Keeping cgroup %s as processes or child cgroups are "
                     "still in it",
-                    req.cgroup().c_str());
+                    cgroup_name.c_str());
     return;
   }
-  if (absl::Status status = stagezero_.RemoveCgroup(req.cgroup());
+  if (absl::Status status = stagezero_.RemoveCgroup(cgroup_name);
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to remove cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
     return;
   }
-  if (absl::Status status = stagezero_.UnregisterCgroup(req.cgroup());
+  if (absl::Status status = stagezero_.UnregisterCgroup(cgroup_name);
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to unregister cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -557,8 +575,8 @@ void ClientHandler::HandleRemoveCgroup(const control::RemoveCgroupRequest &req,
 void ClientHandler::HandleFreezeCgroup(const control::FreezeCgroupRequest &req,
                                        control::FreezeCgroupResponse *response,
                                        co::Coroutine *c) {
-  if (absl::Status status =
-          adastra::stagezero::FreezeCgroup(req.cgroup(), stagezero_.cgroup_root_dir_, GetLogger());
+  if (absl::Status status = adastra::stagezero::FreezeCgroup(
+          std::string(req.cgroup()), stagezero_.cgroup_root_dir_, GetLogger());
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -569,8 +587,8 @@ void ClientHandler::HandleThawCgroup(const control::ThawCgroupRequest &req,
                                      control::ThawCgroupResponse *response,
                                      co::Coroutine *c) {
 
-  if (absl::Status status =
-          adastra::stagezero::ThawCgroup(req.cgroup(), stagezero_.cgroup_root_dir_, GetLogger());
+  if (absl::Status status = adastra::stagezero::ThawCgroup(
+          std::string(req.cgroup()), stagezero_.cgroup_root_dir_, GetLogger());
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -580,8 +598,8 @@ void ClientHandler::HandleThawCgroup(const control::ThawCgroupRequest &req,
 void ClientHandler::HandleKillCgroup(const control::KillCgroupRequest &req,
                                      control::KillCgroupResponse *response,
                                      co::Coroutine *c) {
-  if (absl::Status status =
-          adastra::stagezero::KillCgroup(req.cgroup(), stagezero_.cgroup_root_dir_, GetLogger());
+  if (absl::Status status = adastra::stagezero::KillCgroup(
+          std::string(req.cgroup()), stagezero_.cgroup_root_dir_, GetLogger());
       !status.ok()) {
     response->set_error(absl::StrFormat("Failed to freeze cgroup %s: %s",
                                         req.cgroup(), status.ToString()));
@@ -589,12 +607,11 @@ void ClientHandler::HandleKillCgroup(const control::KillCgroupRequest &req,
 }
 
 void ClientHandler::ListCgroups(const control::ListCgroupsRequest &req,
-                                 control::ListCgroupsResponse *response,
-                                 co::Coroutine *c) {
-    stagezero_.ListCgroups([response](const Cgroup& cgroup) {
-        auto c = response->add_cgroups();
-        cgroup.ToProto(c);
-    });
+                                control::ListCgroupsResponse *response,
+                                co::Coroutine *c) {
+  stagezero_.ListCgroups([response](const Cgroup &cgroup) {
+    cgroup.ToProto(adastra::MessagePtr(response->add_cgroups()));
+  });
 }
 
 void ClientHandler::HandleSyncCgroups(const control::SyncCgroupsRequest &req,
@@ -602,7 +619,7 @@ void ClientHandler::HandleSyncCgroups(const control::SyncCgroupsRequest &req,
                                       co::Coroutine *c) {
   std::vector<Cgroup> desired;
   desired.reserve(req.cgroups_size());
-  for (auto &cg : req.cgroups()) {
+  for (const auto &cg : req.cgroups()) {
     Cgroup cgroup;
     cgroup.FromProto(cg);
     desired.push_back(std::move(cgroup));
@@ -674,7 +691,8 @@ void ClientHandler::HandleSetParameter(const control::SetParameterRequest &req,
                                        co::Coroutine *c) {
   parameters::Value v;
   v.FromProto(req.value());
-  if (absl::Status status = stagezero_.SetParameter(req.name(), v, c);
+  if (absl::Status status =
+          stagezero_.SetParameter(std::string(req.name()), v, c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -684,8 +702,8 @@ void ClientHandler::HandleDeleteParameters(
     const control::DeleteParametersRequest &req,
     control::DeleteParametersResponse *response, co::Coroutine *c) {
   std::vector<std::string> names;
-  for (auto &n : req.names()) {
-    names.push_back(n);
+  for (const auto &n : req.names()) {
+    names.emplace_back(n);
   }
   if (absl::Status status = stagezero_.DeleteParameters(names, c);
       !status.ok()) {
@@ -698,10 +716,10 @@ void ClientHandler::HandleUploadParameters(
     control::UploadParametersResponse *response, co::Coroutine *c) {
   std::vector<parameters::Parameter> params;
 
-  for (auto &p : req.parameters()) {
+  for (const auto &p : req.parameters()) {
     parameters::Value v;
     v.FromProto(p.value());
-    params.push_back({p.name(), std::move(v)});
+    params.push_back({std::string(p.name()), std::move(v)});
   }
 
   if (absl::Status status = stagezero_.UploadParameters(params, c);
@@ -714,8 +732,8 @@ void ClientHandler::HandleUploadParameters(
 void ClientHandler::HandleSendTelemetryCommand(
     const control::SendTelemetryCommandRequest &req,
     control::SendTelemetryCommandResponse *response, co::Coroutine *c) {
-  if (absl::Status status =
-          stagezero_.SendTelemetryCommand(req.process_id(), req.command(), c);
+  if (absl::Status status = stagezero_.SendTelemetryCommand(
+          std::string(req.process_id()), req.command(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }

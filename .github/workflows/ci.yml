@@ -26,9 +26,15 @@ jobs:
           - os: ubuntu-24.04-arm
             mode: opt
             bazel_flags: -c opt
+          - os: ubuntu-latest
+            mode: fastbuild-phaser
+            bazel_flags: --config=phaser
           - os: macos-latest
             mode: fastbuild
             bazel_flags:
+          - os: macos-latest
+            mode: fastbuild-phaser
+            bazel_flags: --config=phaser
           - os: macos-latest
             mode: opt
             bazel_flags: -c opt

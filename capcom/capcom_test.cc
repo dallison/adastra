@@ -649,12 +649,13 @@ struct PidCommand : public ::stagezero::TelemetryCommand {
   PidCommand() = default;
 
   void ToProto(adastra::proto::telemetry::Command &proto) const override {
-    proto.mutable_command()->PackFrom(
-        ::testdata::telemetry::PidTelemetryCommand());
+    adastra::PackAny(::testdata::telemetry::PidTelemetryCommand(),
+                     proto.mutable_command());
   }
 
   bool FromProto(const adastra::proto::telemetry::Command &proto) override {
-    if (!proto.command().Is<::testdata::telemetry::PidTelemetryCommand>()) {
+    if (!adastra::IsAny<::testdata::telemetry::PidTelemetryCommand>(
+            proto.command())) {
       return false;
     }
     return true;
@@ -683,17 +684,16 @@ TEST_F(CapcomTest, StartSimpleSubsystemCustomTelemetryCommand) {
 
   auto ts = WaitForTelemetryEvent(client);
   ASSERT_TRUE(ts != nullptr);
-  ASSERT_TRUE(
-      ts->telemetry().status().Is<::testdata::telemetry::PidTelemetryStatus>());
+  ASSERT_TRUE(adastra::IsAny<::testdata::telemetry::PidTelemetryStatus>(
+      ts->telemetry().status()));
   std::cerr << ts->DebugString();
 
   for (int i = 0; i < 10; i++) {
     ts = WaitForTelemetryEvent(client);
-    if (ts->telemetry()
-            .status()
-            .Is<::testdata::telemetry::TimeTelemetryStatus>()) {
+    if (adastra::IsAny<::testdata::telemetry::TimeTelemetryStatus>(
+            ts->telemetry().status())) {
       ::testdata::telemetry::TimeTelemetryStatus status;
-      auto ok = ts->telemetry().status().UnpackTo(&status);
+      auto ok = adastra::UnpackAny(ts->telemetry().status(), &status);
       ASSERT_TRUE(ok);
       std::cout << "Time: " << status.time() << std::endl;
     }

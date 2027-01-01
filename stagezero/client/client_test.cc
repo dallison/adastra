@@ -175,7 +175,7 @@ public:
         std::cerr << "Got telemetry event " << event->DebugString()
                   << std::endl;
         return std::make_unique<adastra::stagezero::control::TelemetryEvent>(
-            event->telemetry());
+            adastra::CloneMessage(event->telemetry()));
       }
       std::cerr << "Waiting for telemetry, got " << event->DebugString()
                 << std::endl;
@@ -381,12 +381,13 @@ struct PidCommand : public ::stagezero::TelemetryCommand {
   PidCommand() = default;
 
   void ToProto(adastra::proto::telemetry::Command &proto) const override {
-    proto.mutable_command()->PackFrom(
-        ::testdata::telemetry::PidTelemetryCommand());
+    adastra::PackAny(::testdata::telemetry::PidTelemetryCommand(),
+                     proto.mutable_command());
   }
 
   bool FromProto(const adastra::proto::telemetry::Command &proto) override {
-    if (!proto.command().Is<::testdata::telemetry::PidTelemetryCommand>()) {
+    if (!adastra::IsAny<::testdata::telemetry::PidTelemetryCommand>(
+            proto.command())) {
       return false;
     }
     return true;
@@ -412,11 +413,10 @@ TEST_F(ClientTest, LaunchAndStopCustomTelemetryCommand) {
   absl::Status s = client.SendTelemetryCommand(process_id, cmd);
 
   auto ts_event = WaitForTelemetryEvent(client);
-  if (ts_event->telemetry()
-          .status()
-          .Is<::testdata::telemetry::PidTelemetryStatus>()) {
+  if (adastra::IsAny<::testdata::telemetry::PidTelemetryStatus>(
+          ts_event->telemetry().status())) {
     ::testdata::telemetry::PidTelemetryStatus status;
-    auto ok = ts_event->telemetry().status().UnpackTo(&status);
+    auto ok = adastra::UnpackAny(ts_event->telemetry().status(), &status);
     ASSERT_TRUE(ok);
     std::cout << "PID: " << status.pid() << std::endl;
   }
@@ -442,11 +442,10 @@ TEST_F(ClientTest, LaunchAndStopCustomTelemetryStatus) {
 
   for (int i = 0; i < 5; i++) {
     auto ts_event = WaitForTelemetryEvent(client);
-    if (ts_event->telemetry()
-            .status()
-            .Is<::testdata::telemetry::TimeTelemetryStatus>()) {
+    if (adastra::IsAny<::testdata::telemetry::TimeTelemetryStatus>(
+            ts_event->telemetry().status())) {
       ::testdata::telemetry::TimeTelemetryStatus status;
-      auto ok = ts_event->telemetry().status().UnpackTo(&status);
+      auto ok = adastra::UnpackAny(ts_event->telemetry().status(), &status);
       ASSERT_TRUE(ok);
       std::cout << "Time: " << status.time() << std::endl;
     }

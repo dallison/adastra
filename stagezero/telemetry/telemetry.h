@@ -135,15 +135,16 @@ struct ShutdownCommand : public TelemetryCommand {
     adastra::proto::telemetry::ShutdownCommand shutdown;
     shutdown.set_exit_code(exit_code);
     shutdown.set_timeout_seconds(timeout_secs);
-    proto.mutable_command()->PackFrom(shutdown);
+    adastra::PackAny(shutdown, proto.mutable_command());
   }
 
   bool FromProto(const adastra::proto::telemetry::Command &proto) override {
-    if (!proto.command().Is<adastra::proto::telemetry::ShutdownCommand>()) {
+    if (!adastra::IsAny<adastra::proto::telemetry::ShutdownCommand>(
+            proto.command())) {
       return false;
     }
     adastra::proto::telemetry::ShutdownCommand shutdown;
-    if (!proto.command().UnpackTo(&shutdown)) {
+    if (!adastra::UnpackAny(proto.command(), &shutdown)) {
       return false;
     }
     exit_code = shutdown.exit_code();

@@ -6,6 +6,7 @@
 #include "stagezero/process.h"
 #include "stagezero/stagezero.h"
 
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "common/stream.h"
 #include "stagezero/cgroup.h"
@@ -242,27 +243,31 @@ StaticProcess::StaticProcess(
     co::CoroutineScheduler &scheduler, StageZero &stagezero,
     std::shared_ptr<ClientHandler> client,
     const stagezero::control::LaunchStaticProcessRequest &&req)
-    : Process(scheduler, stagezero, std::move(client), req.opts().name()),
+    : Process(scheduler, stagezero, std::move(client),
+              std::string(req.opts().name())),
       req_(std::move(req)) {
-  for (auto &var : req.opts().vars()) {
-    local_symbols_.AddSymbol(var.name(), var.value(), var.exported());
+  for (const auto &var : req.opts().vars()) {
+    local_symbols_.AddSymbol(std::string(var.name()), std::string(var.value()),
+                             var.exported());
   }
-  for (auto &parameter : req.opts().parameters()) {
+  for (const auto &parameter : req.opts().parameters()) {
     parameters::Value v;
     v.FromProto(parameter.value());
     if (absl::Status status =
-            local_parameters_.SetParameter(parameter.name(), v);
+            local_parameters_.SetParameter(std::string(parameter.name()), v);
         !status.ok()) {
       client_->Log(Name(), toolbelt::LogLevel::kError,
                    "Failed to set local parameter %s: %s",
-                   parameter.name().c_str(), status.ToString().c_str());
+                   std::string(parameter.name()).c_str(),
+                   status.ToString().c_str());
     }
   }
   SetSignalTimeouts(req.opts().sigint_shutdown_timeout_secs(),
                     req.opts().sigterm_shutdown_timeout_secs(),
                     req.opts().telemetry_shutdown_timeout_secs());
-  SetUserAndGroup(req.opts().user(), req.opts().group());
-  SetCgroup(req.opts().cgroup());
+  SetUserAndGroup(std::string(req.opts().user()),
+                  std::string(req.opts().group()));
+  SetCgroup(std::string(req.opts().cgroup()));
   SetDetached(req.opts().detached());
   SetDaemon(req.opts().daemon());
   if (req.opts().has_ns()) {
@@ -524,7 +529,7 @@ static void DefaultStreamDirections(std::shared_ptr<StreamInfo> stream) {
 }
 
 absl::Status Process::BuildStreams(
-    const google::protobuf::RepeatedPtrField<proto::StreamControl> &streams,
+    const adastra::RepeatedMessages<proto::StreamControl> &streams,
     bool notify, bool telemetry) {
   // If the process is going to notify us of startup, make a pipe
   // for it to use and build a StreamInfo for it.
@@ -762,7 +767,7 @@ absl::Status Process::BuildStreams(
       break;
     }
     case proto::StreamControl::FILENAME: {
-      std::string filename = s.filename();
+      std::string filename(s.filename());
       if (filename.empty()) {
         // An empty filename means we use a good default.
         filename = absl::StrFormat("$logdir/$name.%d.$pid.log", stream->fd);
@@ -836,7 +841,7 @@ void Process::RunParameterServer() {
           proc->GetStageZero().HandleParameterServerRequest(proc, req, resp,
                                                             client, c);
 
-          uint64_t len = resp.ByteSizeLong();
+          uint64_t len = adastra::SerializedSize(resp);
           std::vector<char> resp_buffer(len + sizeof(uint32_t));
           char *respbuf = resp_buffer.data() + 4;
           if (!resp.SerializeToArray(respbuf, uint32_t(len))) {
@@ -926,13 +931,17 @@ void Process::SendParameterDeleteEvent(const std::string &name,
     return;
   }
   adastra::proto::parameters::ParameterEvent event;
+#if defined(ADASTRA_USE_PHASER)
+  event.set_delete(name);
+#else
   event.set_delete_(name);
+#endif
   SendParameterEvent(event, c);
 }
 
 void Process::SendParameterEvent(
     const adastra::proto::parameters::ParameterEvent &event, co::Coroutine *c) {
-  uint64_t len = event.ByteSizeLong();
+  uint64_t len = adastra::SerializedSize(event);
   std::vector<char> event_buffer(len + sizeof(uint32_t));
   char *eventbuf = event_buffer.data() + 4;
   if (!event.SerializeToArray(eventbuf, uint32_t(len))) {
@@ -965,7 +974,7 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
   // no way to return an error to the client and it will be reported as events.
 
   struct stat st;
-  std::string exe = local_symbols_.ReplaceSymbols(req_.proc().executable());
+  std::string exe = local_symbols_.ReplaceSymbols(std::string(req_.proc().executable()));
 
   int e = ::stat(exe.c_str(), &st);
   if (e == -1) {
@@ -1169,13 +1178,14 @@ StaticProcess::ForkAndExec(const std::vector<std::string> extra_env_vars) {
     // strings around for the argv array.
     std::vector<std::string> args;
     args.reserve(req_.opts().args_size());
-    for (auto &arg : req_.opts().args()) {
-      args.push_back(local_symbols_.ReplaceSymbols(arg));
+    for (const auto &arg : req_.opts().args()) {
+      args.push_back(local_symbols_.ReplaceSymbols(std::string(arg)));
     }
 
     // Build the argv array for execve.
     std::vector<const char *> argv;
-    std::string exe = local_symbols_.ReplaceSymbols(req_.proc().executable());
+    std::string exe =
+        local_symbols_.ReplaceSymbols(std::string(req_.proc().executable()));
     client_->Log(Name(), toolbelt::LogLevel::kInfo, "Starting %s", exe.c_str());
     argv.push_back(exe.c_str());
     for (auto &arg : args) {
@@ -1565,7 +1575,7 @@ absl::Status Process::SendTelemetryShutdown(int exit_code, int timeout_secs,
   shutdown.set_exit_code(exit_code);
   shutdown.set_timeout_seconds(timeout_secs);
   adastra::proto::telemetry::Command command;
-  command.mutable_command()->PackFrom(shutdown);
+  adastra::PackAny(shutdown, command.mutable_command());
   return SendTelemetryCommand(command, c);
 }
 
@@ -2059,13 +2069,13 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
   for (auto &stream : streams) {
     switch (stream->disposition) {
     case proto::StreamControl::CLOSE: {
-      auto *s = spawn.add_streams();
+      auto s = spawn.add_streams();
       s->set_fd(stream->fd);
       s->set_close(true);
       break;
     }
     case proto::StreamControl::FILENAME: {
-      auto *s = spawn.add_streams();
+      auto s = spawn.add_streams();
       s->set_fd(stream->fd);
       s->set_filename(stream->filename);
       s->set_direction(stream->direction);
@@ -2098,7 +2108,7 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
             stream->direction == proto::StreamControl::OUTPUT
                 ? stream->pipe.WriteFd()
                 : stream->pipe.ReadFd();
-        auto *s = spawn.add_streams();
+        auto s = spawn.add_streams();
         s->set_fd(stream->fd);
         fds.push_back(fd);
         s->set_index(fd_index++);
@@ -2110,28 +2120,26 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
   // Global varables
   auto globals = client_->GetGlobalSymbols();
   for (auto &g : globals->GetSymbols()) {
-    auto *v = spawn.add_vars();
+    auto v = spawn.add_vars();
     v->set_name(g.first);
     v->set_value(g.second->Value());
     v->set_exported(g.second->Exported());
   }
 
   // Add process name as "name"
-  auto *name = spawn.add_vars();
+  auto name = spawn.add_vars();
   name->set_name("name");
   name->set_value(req.opts().name());
   name->set_exported(false);
 
   // Local Variables.
-  for (auto &var : req.opts().vars()) {
-    auto *v = spawn.add_vars();
-    *v = var;
+  for (const auto &var : req.opts().vars()) {
+    adastra::CopyMessage(var, adastra::MessagePtr(spawn.add_vars()));
   }
 
   // Args.
-  for (auto &arg : req.opts().args()) {
-    auto *a = spawn.add_args();
-    *a = arg;
+  for (const auto &arg : req.opts().args()) {
+    spawn.add_args(arg);
   }
 
   // Namespaces.
@@ -2160,16 +2168,16 @@ Zygote::Spawn(std::shared_ptr<VirtualProcess> process,
 
   // kernel scheduler.
   if (req.opts().has_kernel_scheduler_policy()) {
-    *spawn.mutable_kernel_scheduler_policy() =
-        req.opts().kernel_scheduler_policy();
+    adastra::CopyMessage(req.opts().kernel_scheduler_policy(),
+                         spawn.mutable_kernel_scheduler_policy());
   }
 
   // Capabilities.
-  *spawn.mutable_capabilities() = req.opts().capabilities();
+  adastra::CopyMessage(req.opts().capabilities(), spawn.mutable_capabilities());
 
   spawn.set_cgroup_root_dir(stagezero_.cgroup_root_dir_);
 
-  std::vector<char> buffer(spawn.ByteSizeLong() + sizeof(int32_t));
+  std::vector<char> buffer(adastra::SerializedSize(spawn) + sizeof(int32_t));
   char *buf = buffer.data() + sizeof(int32_t);
   size_t buflen = buffer.size() - sizeof(int32_t);
   if (!spawn.SerializeToArray(buf, buflen)) {
@@ -2200,16 +2208,19 @@ VirtualProcess::VirtualProcess(
     co::CoroutineScheduler &scheduler, StageZero &stagezero,
     std::shared_ptr<ClientHandler> client,
     const stagezero::control::LaunchVirtualProcessRequest &&req)
-    : Process(scheduler, stagezero, std::move(client), req.opts().name()),
+    : Process(scheduler, stagezero, std::move(client),
+              std::string(req.opts().name())),
       req_(std::move(req)) {
-  for (auto &var : req.opts().vars()) {
-    local_symbols_.AddSymbol(var.name(), var.value(), var.exported());
+  for (const auto &var : req.opts().vars()) {
+    local_symbols_.AddSymbol(std::string(var.name()), std::string(var.value()),
+                             var.exported());
   }
   SetSignalTimeouts(req.opts().sigint_shutdown_timeout_secs(),
                     req.opts().sigterm_shutdown_timeout_secs(),
                     req.opts().telemetry_shutdown_timeout_secs());
-  SetUserAndGroup(req.opts().user(), req.opts().group());
-  SetCgroup(req.opts().cgroup());
+  SetUserAndGroup(std::string(req.opts().user()),
+                  std::string(req.opts().group()));
+  SetCgroup(std::string(req.opts().cgroup()));
   SetDetached(req.opts().detached());
   SetDaemon(req.opts().daemon());
   critical_ = req.opts().critical();
@@ -2240,7 +2251,7 @@ absl::Status VirtualProcess::Start(co::Coroutine *c) {
   auto proc = shared_from_this();
   auto vproc = std::static_pointer_cast<VirtualProcess>(proc);
 
-  zygote_ = client_->FindZygote(req_.proc().zygote());
+  zygote_ = client_->FindZygote(std::string(req_.proc().zygote()));
   if (zygote_ == nullptr) {
     return absl::InternalError(
         absl::StrFormat("No such zygote %s", req_.proc().zygote()));

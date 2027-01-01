@@ -1,5 +1,6 @@
-load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//bazel:proto.bzl", "adastra_cc_proto_library", "adastra_phaser_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -13,9 +14,11 @@ proto_library(
     ],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "config_cc_proto",
-    deps = [":config_proto"],
+    src = "config.proto",
+    phaser = ":adastra_phaser",
+    proto = ":config_proto",
 )
 
 proto_library(
@@ -28,13 +31,14 @@ proto_library(
         ":parameters_proto",
         ":stream_proto",
         ":telemetry_proto",
-        "@com_google_protobuf//:any_proto",
     ],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "control_cc_proto",
-    deps = [":control_proto"],
+    src = "control.proto",
+    phaser = ":adastra_phaser",
+    proto = ":control_proto",
 )
 
 proto_library(
@@ -52,9 +56,11 @@ proto_library(
     ],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "capcom_cc_proto",
-    deps = [":capcom_proto"],
+    src = "capcom.proto",
+    phaser = ":adastra_phaser",
+    proto = ":capcom_proto",
 )
 
 proto_library(
@@ -70,9 +76,11 @@ proto_library(
     ],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "flight_cc_proto",
-    deps = [":flight_proto"],
+    src = "flight.proto",
+    phaser = ":adastra_phaser",
+    proto = ":flight_proto",
 )
 
 proto_library(
@@ -80,9 +88,11 @@ proto_library(
     srcs = ["cgroup.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "cgroup_cc_proto",
-    deps = [":cgroup_proto"],
+    src = "cgroup.proto",
+    phaser = ":adastra_phaser",
+    proto = ":cgroup_proto",
 )
 
 proto_library(
@@ -96,9 +106,11 @@ proto_library(
     ],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "event_cc_proto",
-    deps = [":event_proto"],
+    src = "event.proto",
+    phaser = ":adastra_phaser",
+    proto = ":event_proto",
 )
 
 proto_library(
@@ -106,9 +118,11 @@ proto_library(
     srcs = ["stream.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "stream_cc_proto",
-    deps = [":stream_proto"],
+    src = "stream.proto",
+    phaser = ":adastra_phaser",
+    proto = ":stream_proto",
 )
 
 proto_library(
@@ -116,9 +130,11 @@ proto_library(
     srcs = ["log.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "log_cc_proto",
-    deps = [":log_proto"],
+    src = "log.proto",
+    phaser = ":adastra_phaser",
+    proto = ":log_proto",
 )
 
 proto_library(
@@ -126,9 +142,11 @@ proto_library(
     srcs = ["subsystem_status.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "subsystem_status_cc_proto",
-    deps = [":subsystem_status_proto"],
+    src = "subsystem_status.proto",
+    phaser = ":adastra_phaser",
+    proto = ":subsystem_status_proto",
 )
 
 proto_library(
@@ -136,20 +154,133 @@ proto_library(
     srcs = ["parameters.proto"],
 )
 
-cc_proto_library(
+adastra_cc_proto_library(
     name = "parameters_cc_proto",
-    deps = [":parameters_proto"],
+    src = "parameters.proto",
+    phaser = ":adastra_phaser",
+    proto = ":parameters_proto",
+)
+
+alias(
+    name = "telemetry_proto",
+    actual = select({
+        "//:use_phaser": ":telemetry_raw_any_proto",
+        "//conditions:default": ":telemetry_any_proto",
+    }),
 )
 
 proto_library(
-    name = "telemetry_proto",
+    name = "telemetry_any_proto",
     srcs = ["telemetry.proto"],
     deps = [
         "@com_google_protobuf//:any_proto",
     ],
 )
 
-cc_proto_library(
+# Phaser converts the contents of a google.protobuf.Any to and from its own
+# format, so it can only parse an Any that holds a message linked into the
+# process.  StageZero and Capcom forward telemetry they know nothing about, so
+# with Phaser the message is this Any, which keeps the serialized contents.  It
+# is the same on the wire.
+genrule(
+    name = "telemetry_raw_any",
+    srcs = ["telemetry.proto"],
+    outs = ["_raw_any/proto/telemetry.proto"],
+    cmd = """
+      sed -e '/^import "google\\/protobuf\\/any.proto";/d' \\
+          -e 's/google\\.protobuf\\.Any/Any/g' $< > $@
+      printf '\\nmessage Any {\\n  string type_url = 1;\\n  bytes value = 2;\\n}\\n' >> $@
+    """,
+)
+
+proto_library(
+    name = "telemetry_raw_any_proto",
+    srcs = [":telemetry_raw_any"],
+    strip_import_prefix = "_raw_any",
+)
+
+adastra_cc_proto_library(
     name = "telemetry_cc_proto",
-    deps = [":telemetry_proto"],
+    src = "telemetry.proto",
+    phaser = ":adastra_phaser",
+    proto = ":telemetry_proto",
+)
+
+# Every message sent between the components.
+adastra_phaser_library(
+    name = "adastra_phaser",
+    deps = [
+        ":capcom_proto",
+        ":control_proto",
+        ":flight_proto",
+        "//early_boot:early_boot_proto",
+    ],
+)
+
+# Helpers for code that works with either protobuf library.
+cc_library(
+    name = "message_util",
+    hdrs = ["message_util.h"],
+    defines = select({
+        "//:use_phaser": ["ADASTRA_USE_PHASER=1"],
+        "//conditions:default": [],
+    }),
+    deps = select({
+        "//:use_phaser": ["@phaser//phaser/runtime:phaser_runtime"],
+        "//conditions:default": ["@com_google_protobuf//:protobuf"],
+    }),
+)
+
+cc_library(
+    name = "schema",
+    hdrs = ["schema.h"],
+)
+
+genrule(
+    name = "config_schema_gen",
+    srcs = [
+        "capcom.proto",
+        "cgroup.proto",
+        "config.proto",
+        "event.proto",
+        "flight.proto",
+        "log.proto",
+        "parameters.proto",
+        "stream.proto",
+        "subsystem_status.proto",
+        ":telemetry_raw_any",
+        "//early_boot:early_boot.proto",
+    ],
+    outs = ["config_schema.cc"],
+    cmd = "$(location @phaser//phaser/idl:phaser-protoc) " +
+          "--plugin=protoc-gen-schema=$(location //bazel:schema_plugin) " +
+          "--schema_out=$(RULEDIR) -I. -I$(GENDIR)/proto/_raw_any " +
+          "$(locations cgroup.proto) $(locations config.proto) " +
+          "$(locations flight.proto) $(locations parameters.proto) " +
+          "$(locations stream.proto) $(locations //early_boot:early_boot.proto)",
+    tools = [
+        "//bazel:schema_plugin",
+        "@phaser//phaser/idl:phaser-protoc",
+    ],
+)
+
+cc_library(
+    name = "config_schema",
+    srcs = [":config_schema_gen"],
+    deps = [":schema"],
+)
+
+cc_library(
+    name = "text_format",
+    srcs = ["text_format.cc"],
+    hdrs = ["text_format.h"],
+    deps = [
+        ":config_schema",
+        ":message_util",
+        ":schema",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
 )

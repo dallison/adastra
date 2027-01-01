@@ -108,7 +108,7 @@ void Telemetry::Init(
 }
 
 bool Telemetry::Wait(co::Coroutine *c) {
-  int fd = c->Wait({fd_.Fd(), shutdown_fd_.GetPollFd().Fd()}, POLLIN);
+  int fd = c->Wait(std::vector<int>{fd_.Fd(), shutdown_fd_.GetPollFd().Fd()}, POLLIN);
   if (fd == shutdown_fd_.GetPollFd().Fd()) {
     return false;
   }
@@ -220,9 +220,10 @@ void Telemetry::Run() {
 // System telemetry module.
 absl::StatusOr<std::unique_ptr<TelemetryCommand>> SystemTelemetry::ParseCommand(
     const adastra::proto::telemetry::Command &command) {
-  if (command.command().Is<adastra::proto::telemetry::ShutdownCommand>()) {
+  if (adastra::IsAny<adastra::proto::telemetry::ShutdownCommand>(
+          command.command())) {
     adastra::proto::telemetry::ShutdownCommand shutdown;
-    if (!command.command().UnpackTo(&shutdown)) {
+    if (!adastra::UnpackAny(command.command(), &shutdown)) {
       return absl::InternalError("Failed to unpack shutdown command");
     }
     return std::make_unique<ShutdownCommand>(

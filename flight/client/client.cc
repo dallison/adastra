@@ -182,7 +182,7 @@ Client::GetSubsystems(co::Coroutine *c) {
 
   std::vector<SubsystemStatus> result(get_resp.subsystems_size());
   int index = 0;
-  for (auto &status : get_resp.subsystems()) {
+  for (const auto &status : get_resp.subsystems()) {
     if (absl::Status s = result[index].FromProto(status); !s.ok()) {
       return s;
     }
@@ -211,7 +211,7 @@ absl::StatusOr<std::vector<Alarm>> Client::GetAlarms(co::Coroutine *c) {
 
   std::vector<Alarm> result(get_resp.alarms_size());
   int index = 0;
-  for (auto &status : get_resp.alarms()) {
+  for (const auto &status : get_resp.alarms()) {
     result[index].FromProto(status);
     index++;
   }

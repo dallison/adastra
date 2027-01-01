@@ -928,6 +928,17 @@ $ bazel build --config=apple_silicon ...
 
 You can also change into a specific directory to build just that component if you want.
 
+### Optional Phaser Protobuf Backend
+
+By default, Adastra uses Google Protobuf (`--//:protobuf_library=google`). You can optionally build with [Phaser](https://github.com/dallison/phaser) instead while keeping full protobuf wire-format compatibility:
+
+```
+$ bazel build --config=phaser //...
+$ bazel test --config=phaser //...
+```
+
+In `--config=phaser` mode, core binaries (`//stagezero:stagezero`, `//capcom:capcom`, `//flight:flight_director`, `//early_boot:early_boot`, `//combined:adastra`, and their clients) use Phaser's protobuf serializer and have no dependency on `libprotobuf`. Components that link Subspace (`//module/...`, `//robot/...`, `//fido/...`) still link `libprotobuf` transitively through Subspace.
+
 The software imports the following packages:
 
 1. [Abseil](https://github.com/abseil/abseil-cpp)

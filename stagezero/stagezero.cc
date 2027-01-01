@@ -354,65 +354,63 @@ void StageZero::HandleParameterServerRequest(
   case adastra::proto::parameters::Request::kSetParameter: {
     parameters::Value value;
     value.FromProto(req.set_parameter().parameter().value());
-    if (req.set_parameter().parameter().name()[0] != '/') {
+    const std::string param_name(req.set_parameter().parameter().name());
+    if (param_name[0] != '/') {
       // Local parameter
-      if (absl::Status status = process->Parameters().SetParameter(
-              req.set_parameter().parameter().name(), value);
+      if (absl::Status status =
+              process->Parameters().SetParameter(param_name, value);
           !status.ok()) {
         resp.mutable_set_parameter()->set_error(status.ToString());
       }
     } else {
-      if (absl::Status status = parameters_.SetParameter(
-              req.set_parameter().parameter().name(), value);
+      if (absl::Status status = parameters_.SetParameter(param_name, value);
           !status.ok()) {
         resp.mutable_set_parameter()->set_error(status.ToString());
         break;
       }
-      if (absl::Status status = client->SendParameterUpdateEvent(
-              req.set_parameter().parameter().name(), value);
+      if (absl::Status status =
+              client->SendParameterUpdateEvent(param_name, value);
           !status.ok()) {
         resp.mutable_set_parameter()->set_error(status.ToString());
         break;
       }
     }
-    if (req.set_parameter().parameter().name()[0] != '/') {
+    if (param_name[0] != '/') {
       // Locall parameter update.
-      process->SendParameterUpdateEvent(req.set_parameter().parameter().name(),
-                                        value, c);
+      process->SendParameterUpdateEvent(param_name, value, c);
     } else {
-      SendParameterUpdateEventToProcesses(
-          req.set_parameter().parameter().name(), value, c);
+      SendParameterUpdateEventToProcesses(param_name, value, c);
     }
     break;
   }
-  case adastra::proto::parameters::Request::kDeleteParameter:
-    if (req.delete_parameter().name()[0] != '/') {
+  case adastra::proto::parameters::Request::kDeleteParameter: {
+    const std::string param_name(req.delete_parameter().name());
+    if (param_name[0] != '/') {
       // Local parameter
-      if (absl::Status status = process->Parameters().DeleteParameter(
-              req.delete_parameter().name());
+      if (absl::Status status =
+              process->Parameters().DeleteParameter(param_name);
           !status.ok()) {
         resp.mutable_delete_parameter()->set_error(status.ToString());
         break;
       }
     } else {
-      if (absl::Status status =
-              parameters_.DeleteParameter(req.delete_parameter().name());
+      if (absl::Status status = parameters_.DeleteParameter(param_name);
           !status.ok()) {
         resp.mutable_delete_parameter()->set_error(status.ToString());
         break;
       }
-      if (absl::Status status =
-              client->SendParameterDeleteEvent(req.delete_parameter().name());
+      if (absl::Status status = client->SendParameterDeleteEvent(param_name);
           !status.ok()) {
         resp.mutable_delete_parameter()->set_error(status.ToString());
       }
     }
-    if (req.delete_parameter().name()[0] != '/') {
-      process->SendParameterDeleteEvent(req.delete_parameter().name(), c);
+    if (param_name[0] != '/') {
+      process->SendParameterDeleteEvent(param_name, c);
     } else {
-      SendParameterDeleteEventToProcesses(req.delete_parameter().name(), c);
+      SendParameterDeleteEventToProcesses(param_name, c);
     }
     break;
+  }
 
   case adastra::proto::parameters::Request::kListParameters: {
     absl::StatusOr<std::vector<std::string>> local_para_names =
@@ -446,7 +444,8 @@ void StageZero::HandleParameterServerRequest(
       break;
     }
     for (auto &p : *local_paras) {
-      p.ToProto(resp.mutable_get_all_parameters()->add_parameters());
+      p.ToProto(
+          adastra::MessagePtr(resp.mutable_get_all_parameters()->add_parameters()));
     }
     absl::StatusOr<std::vector<parameters::Parameter>> paras =
         parameters_.GetAllParameters();
@@ -455,15 +454,17 @@ void StageZero::HandleParameterServerRequest(
       break;
     }
     for (auto &p : *paras) {
-      p.ToProto(resp.mutable_get_all_parameters()->add_parameters());
+      p.ToProto(
+          adastra::MessagePtr(resp.mutable_get_all_parameters()->add_parameters()));
     }
     break;
   }
   case adastra::proto::parameters::Request::kGetParameter: {
-    if (req.get_parameter().name()[0] != '/') {
+    const std::string param_name(req.get_parameter().name());
+    if (param_name[0] != '/') {
       // Local parameter
       absl::StatusOr<parameters::Value> value =
-          process->Parameters().GetParameter(req.get_parameter().name());
+          process->Parameters().GetParameter(param_name);
       if (!value.ok()) {
         resp.mutable_get_parameter()->set_error(value.status().ToString());
         break;
@@ -472,7 +473,7 @@ void StageZero::HandleParameterServerRequest(
       break;
     }
     absl::StatusOr<parameters::Value> value =
-        parameters_.GetParameter(req.get_parameter().name());
+        parameters_.GetParameter(param_name);
     if (!value.ok()) {
       resp.mutable_get_parameter()->set_error(value.status().ToString());
       break;
@@ -480,17 +481,18 @@ void StageZero::HandleParameterServerRequest(
     value->ToProto(resp.mutable_get_parameter()->mutable_value());
     break;
   }
-  case adastra::proto::parameters::Request::kHasParameter:
-    if (req.has_parameter().name()[0] != '/') {
+  case adastra::proto::parameters::Request::kHasParameter: {
+    const std::string param_name(req.has_parameter().name());
+    if (param_name[0] != '/') {
       // Local parameter
       resp.mutable_has_parameter()->set_has(
-          process->Parameters().HasParameter(req.has_parameter().name()));
+          process->Parameters().HasParameter(param_name));
       break;
     }
 
-    resp.mutable_has_parameter()->set_has(
-        parameters_.HasParameter(req.has_parameter().name()));
+    resp.mutable_has_parameter()->set_has(parameters_.HasParameter(param_name));
     break;
+  }
 
   default:
     resp.set_general_error("Unknown parameter request");

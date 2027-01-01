@@ -13,7 +13,6 @@ import "proto/log.proto";
 import "proto/cgroup.proto";
 import "proto/parameters.proto";
 import "proto/telemetry.proto";
-import "google/protobuf/any.proto";
 
 message InitRequest {
   string client_name = 1;

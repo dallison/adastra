@@ -1,3 +1,4 @@
+#include "proto/message_util.h"
 #include "stagezero/telemetry/telemetry.h"
 #include "absl/debugging/failure_signal_handler.h"
 #include "absl/debugging/symbolize.h"
@@ -55,12 +56,13 @@ struct PidCommand : public ::stagezero::TelemetryCommand {
   int Code() const override { return MyTelemetry::kPid; }
 
   void ToProto(adastra::proto::telemetry::Command &proto) const override {
-    proto.mutable_command()->PackFrom(
-        ::testdata::telemetry::PidTelemetryCommand());
+    adastra::PackAny(::testdata::telemetry::PidTelemetryCommand(),
+                     proto.mutable_command());
   }
 
   bool FromProto(const adastra::proto::telemetry::Command &proto) override {
-    if (!proto.command().Is<::testdata::telemetry::PidTelemetryCommand>()) {
+    if (!adastra::IsAny<::testdata::telemetry::PidTelemetryCommand>(
+            proto.command())) {
       return false;
     }
     return true;
@@ -73,12 +75,12 @@ struct PidStatus : public ::stagezero::TelemetryStatus {
   void ToProto(adastra::proto::telemetry::Status &proto) const override {
     ::testdata::telemetry::PidTelemetryStatus pid_status;
     pid_status.set_pid(pid);
-    proto.mutable_status()->PackFrom(pid_status);
+    adastra::PackAny(pid_status, proto.mutable_status());
   }
 
   bool FromProto(const adastra::proto::telemetry::Status &proto) override {
     ::testdata::telemetry::PidTelemetryStatus status;
-    proto.status().UnpackTo(&status);
+    adastra::UnpackAny(proto.status(), &status);
     pid = status.pid();
     return true;
   }
@@ -91,12 +93,12 @@ struct TimeStatus : public ::stagezero::TelemetryStatus {
   void ToProto(adastra::proto::telemetry::Status &proto) const override {
     ::testdata::telemetry::TimeTelemetryStatus time_status;
     time_status.set_time(time);
-    proto.mutable_status()->PackFrom(time_status);
+    adastra::PackAny(time_status, proto.mutable_status());
   }
 
   bool FromProto(const adastra::proto::telemetry::Status &proto) override {
     ::testdata::telemetry::TimeTelemetryStatus status;
-    proto.status().UnpackTo(&status);
+    adastra::UnpackAny(proto.status(), &status);
     time = status.time();
     return true;
   }
@@ -106,7 +108,8 @@ struct TimeStatus : public ::stagezero::TelemetryStatus {
 
 absl::StatusOr<std::unique_ptr<::stagezero::TelemetryCommand>>
 MyTelemetry::ParseCommand(const adastra::proto::telemetry::Command &command) {
-  if (command.command().Is<::testdata::telemetry::PidTelemetryCommand>()) {
+  if (adastra::IsAny<::testdata::telemetry::PidTelemetryCommand>(
+          command.command())) {
     return std::make_unique<PidCommand>();
   }
   return nullptr;

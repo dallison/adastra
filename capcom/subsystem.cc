@@ -163,7 +163,8 @@ Subsystem::SendTelemetryCommand(const adastra::proto::telemetry::Command &cmd,
       Message{.code = Message::kSendTelemetryCommand,
               .sender = this,
               .telemetry_command =
-                  std::make_shared<adastra::proto::telemetry::Command>(cmd)});
+                  std::make_shared<adastra::proto::telemetry::Command>(
+                      adastra::CloneMessage(cmd))});
   if (absl::Status status = SendMessage(message); !status.ok()) {
     return absl::InternalError(
         absl::StrFormat("Failed to send telemetry command to subsystem %s: %s",
@@ -466,7 +467,7 @@ void Subsystem::ClearAlarm() {
 absl::Status Subsystem::AddStaticProcess(
     const stagezero::config::StaticProcess &proc,
     const stagezero::config::ProcessOptions &options,
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams,
     const std::string &compute, int max_restarts, co::Coroutine *c) {
   if (proc.executable().empty()) {
@@ -474,8 +475,9 @@ absl::Status Subsystem::AddStaticProcess(
         "Missing executable for static process %s", options.name()));
   }
 
-  auto p = std::make_unique<StaticProcess>(capcom_, options.name(), compute,
-                                           proc.executable(), options, streams);
+  auto p = std::make_unique<StaticProcess>(
+      capcom_, std::string(options.name()), compute,
+      std::string(proc.executable()), options, streams);
   p->SetMaxRestarts(max_restarts);
   AddProcess(std::move(p));
 
@@ -485,7 +487,7 @@ absl::Status Subsystem::AddStaticProcess(
 absl::Status Subsystem::AddZygote(
     const stagezero::config::StaticProcess &proc,
     const stagezero::config::ProcessOptions &options,
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams,
     const std::string &compute, int max_restarts, co::Coroutine *c) {
   if (proc.executable().empty()) {
@@ -493,16 +495,17 @@ absl::Status Subsystem::AddZygote(
         absl::StrFormat("Missing executable for zygote %s", options.name()));
   }
 
-  Zygote *z = FindZygote(options.name());
+  Zygote *z = FindZygote(std::string(options.name()));
   if (z != nullptr) {
     return absl::InternalError(
         absl::StrFormat("Zygote %s already exists", options.name()));
   }
 
-  auto p = std::make_unique<Zygote>(capcom_, options.name(), compute,
-                                    proc.executable(), options, streams);
+  auto p = std::make_unique<Zygote>(capcom_, std::string(options.name()),
+                                    compute, std::string(proc.executable()),
+                                    options, streams);
   p->SetMaxRestarts(max_restarts);
-  capcom_.AddZygote(options.name(), p.get());
+  capcom_.AddZygote(std::string(options.name()), p.get());
 
   AddProcess(std::move(p));
   return absl::OkStatus();
@@ -515,7 +518,7 @@ Zygote *Subsystem::FindZygote(const std::string &name) {
 absl::Status Subsystem::AddVirtualProcess(
     const stagezero::config::VirtualProcess &proc,
     const stagezero::config::ProcessOptions &options,
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams,
     const std::string &compute, int max_restarts, co::Coroutine *c) {
   if (proc.zygote().empty()) {
@@ -527,16 +530,16 @@ absl::Status Subsystem::AddVirtualProcess(
     return absl::InternalError(absl::StrFormat(
         "Missing main_func for virtual process %s", options.name()));
   }
-  Zygote *z = FindZygote(proc.zygote());
+  Zygote *z = FindZygote(std::string(proc.zygote()));
   if (z == nullptr) {
     return absl::InternalError(
         absl::StrFormat("Zygote %s doesn't exist for virtual process %s",
                         proc.zygote(), options.name()));
   }
 
-  auto p = std::make_unique<VirtualProcess>(capcom_, options.name(), compute,
-                                            proc.zygote(), proc.dso(),
-                                            proc.main_func(), options, streams);
+  auto p = std::make_unique<VirtualProcess>(
+      capcom_, std::string(options.name()), compute, std::string(proc.zygote()),
+      std::string(proc.dso()), std::string(proc.main_func()), options, streams);
   p->SetMaxRestarts(max_restarts);
   AddProcess(std::move(p));
 
@@ -598,7 +601,7 @@ void Subsystem::BuildStatus(adastra::proto::SubsystemStatus *status) {
 
   // Processes.
   for (auto &proc : processes_) {
-    auto *p = status->add_processes();
+    auto p = status->add_processes();
     p->set_name(proc->Name());
     p->set_process_id(proc->GetProcessId());
     p->set_pid(proc->GetPid());
@@ -672,18 +675,20 @@ void Process::ParseOptions(const stagezero::config::ProcessOptions &options) {
   std::copy(options.args().begin(), options.args().end(), args_.begin());
 
   // Copy vars.
-  for (auto &var : options.vars()) {
-    vars_.push_back({var.name(), var.value(), var.exported()});
+  for (const auto &var : options.vars()) {
+    vars_.push_back({std::string(var.name()), std::string(var.value()),
+                     var.exported()});
   }
   // Local parameters.
-  for (auto &param : options.parameters()) {
+  for (const auto &param : options.parameters()) {
     parameters::Value v;
     v.FromProto(param.value());
-    if (absl::Status status = local_parameters_.SetParameter(param.name(), v);
+    if (absl::Status status =
+            local_parameters_.SetParameter(std::string(param.name()), v);
         !status.ok()) {
       capcom_.Log(Name(), toolbelt::LogLevel::kError,
-                  "Failed to set local parameter %s: %s", param.name().c_str(),
-                  status.ToString().c_str());
+                  "Failed to set local parameter %s: %s",
+                  std::string(param.name()).c_str(), status.ToString().c_str());
     }
   }
   startup_timeout_secs_ = options.startup_timeout_secs();
@@ -709,7 +714,7 @@ void Process::ParseOptions(const stagezero::config::ProcessOptions &options) {
 }
 
 void Process::ParseStreams(
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams) {
   for (auto &s : streams) {
     Stream stream;
@@ -769,7 +774,7 @@ Process::SendTelemetryCommand(std::shared_ptr<Subsystem> subsystem,
 StaticProcess::StaticProcess(
     Capcom &capcom, std::string name, const std::string &compute,
     std::string executable, const stagezero::config::ProcessOptions &options,
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams)
     : Process(capcom, std::move(name), std::move(compute)),
       executable_(std::move(executable)) {
@@ -896,7 +901,7 @@ VirtualProcess::VirtualProcess(
     Capcom &capcom, std::string name, const std::string &compute,
     std::string zygote_name, std::string dso, std::string main_func,
     const stagezero::config::ProcessOptions &options,
-    const google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl>
+    const adastra::RepeatedMessages<stagezero::proto::StreamControl>
         &streams)
     : Process(capcom, std::move(name), std::move(compute)),
       zygote_name_(std::move(zygote_name)), dso_(dso), main_func_(main_func) {

@@ -7,6 +7,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "common/event.h"
+#include "proto/message_util.h"
 #include "common/stream_socket.h"
 #include "toolbelt/hexdump.h"
 #include "toolbelt/logging.h"
@@ -136,7 +137,7 @@ template <typename Request, typename Response, typename Event>
 inline void TCPClientHandler<Request, Response, Event>::Run(co::Coroutine *c) {
   for (;;) {
     // Wait for command socket input or stop trigger.
-    int fd = c->Wait({command_socket_.GetFileDescriptor().Fd(),
+    int fd = c->Wait(std::vector<int>{command_socket_.GetFileDescriptor().Fd(),
                       stop_trigger_.GetPollFd().Fd()},
                      POLLIN);
     if (fd == stop_trigger_.GetPollFd().Fd()) {
@@ -162,7 +163,7 @@ inline void TCPClientHandler<Request, Response, Event>::Run(co::Coroutine *c) {
         return;
       }
 
-      uint64_t resplen = response.ByteSizeLong();
+      uint64_t resplen = adastra::SerializedSize(response);
       std::vector<char> sendbuf(resplen + sizeof(int32_t));
       char *buf = sendbuf.data() + sizeof(int32_t);
       // Data is placed 4 bytes into buffer
@@ -261,7 +262,7 @@ inline void TCPClientHandler<Request, Response, Event>::EventSenderCoroutine(
   toolbelt::FileDescriptor stop_trigger(dup(client->stop_trigger_.GetPollFd().Fd()));
   while (client->event_socket_.Connected()) {
     // Wait for an event to be queued.
-    int fd = c->Wait({stop_trigger.Fd(),
+    int fd = c->Wait(std::vector<int>{stop_trigger.Fd(),
                       client->event_trigger_.GetPollFd().Fd(),
                       event_socket_.GetFileDescriptor().Fd()},
                      POLLIN);
@@ -287,7 +288,7 @@ inline void TCPClientHandler<Request, Response, Event>::SendEvent(
   if (!event->SerializeToArray(sendbuf, kSendBufLen)) {
     GetLogger().Log(toolbelt::LogLevel::kError, "Failed to serialize event");
   } else {
-    size_t msglen = event->ByteSizeLong();
+    size_t msglen = adastra::SerializedSize(*event);
     absl::StatusOr<ssize_t> n = event_socket_.SendMessage(sendbuf, msglen, c);
     if (!n.ok()) {
       // This isn't really an issue and can occur if the socket is

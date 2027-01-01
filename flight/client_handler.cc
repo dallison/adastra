@@ -72,12 +72,13 @@ absl::Status ClientHandler::HandleMessage(const flight::proto::Request &req,
 void ClientHandler::HandleInit(const flight::proto::InitRequest &req,
                                flight::proto::InitResponse *response,
                                co::Coroutine *c) {
-  absl::StatusOr<toolbelt::SocketAddress> s = Init(req.client_name(), req.event_mask(),
-                               [this]() -> absl::Status {
-                                 flight_.DumpEventCache(this);
-                                 return absl::OkStatus();
-                               },
-                               c);
+  absl::StatusOr<toolbelt::SocketAddress> s =
+      Init(std::string(req.client_name()), req.event_mask(),
+           [this]() -> absl::Status {
+             flight_.DumpEventCache(this);
+             return absl::OkStatus();
+           },
+           c);
   if (!s.ok()) {
     response->set_error(s.status().ToString());
     return;
@@ -98,7 +99,7 @@ void ClientHandler::HandleStartSubsystem(
     terminal.FromProto(req.interactive_terminal());
   }
   if (absl::Status status = flight_.capcom_client_.StartSubsystem(
-          req.subsystem(),
+          std::string(req.subsystem()),
           req.interactive() ? adastra::capcom::client::RunMode::kInteractive
                             : adastra::capcom::client::RunMode::kNoninteractive,
           terminal.IsPresent() ? &terminal : nullptr, c);
@@ -116,7 +117,7 @@ void ClientHandler::HandleStopSubsystem(
     return;
   }
   if (absl::Status status =
-          flight_.capcom_client_.StopSubsystem(req.subsystem(), c);
+          flight_.capcom_client_.StopSubsystem(std::string(req.subsystem()), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -133,8 +134,7 @@ void ClientHandler::HandleGetSubsystems(
   }
 
   for (auto &st : *status) {
-    auto *s = response->add_subsystems();
-    st.ToProto(s);
+    st.ToProto(adastra::MessagePtr(response->add_subsystems()));
   }
 }
 
@@ -147,16 +147,15 @@ void ClientHandler::HandleGetAlarms(const flight::proto::GetAlarmsRequest &req,
     response->set_error(alarms.status().ToString());
   }
   for (auto &alarm : *alarms) {
-    auto *a = response->add_alarms();
-    alarm.ToProto(a);
+    alarm.ToProto(adastra::MessagePtr(response->add_alarms()));
   }
 }
 
 void ClientHandler::HandleAbort(const flight::proto::AbortRequest &req,
                                 flight::proto::AbortResponse *response,
                                 co::Coroutine *c) {
-  if (absl::Status status =
-          flight_.capcom_client_.Abort(req.reason(), req.emergency(), c);
+  if (absl::Status status = flight_.capcom_client_.Abort(
+          std::string(req.reason()), req.emergency(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -165,8 +164,8 @@ void ClientHandler::HandleAbort(const flight::proto::AbortRequest &req,
 void ClientHandler::HandleAddGlobalVariable(
     const proto::AddGlobalVariableRequest &req,
     proto::AddGlobalVariableResponse *response, co::Coroutine *c) {
-  Variable var = {.name = req.var().name(),
-                  .value = req.var().value(),
+  Variable var = {.name = std::string(req.var().name()),
+                  .value = std::string(req.var().value()),
                   .exported = req.var().exported()};
   if (absl::Status status =
           flight_.capcom_client_.AddGlobalVariable(std::move(var), c);
@@ -178,7 +177,8 @@ void ClientHandler::HandleAddGlobalVariable(
 void ClientHandler::HandleInput(const proto::InputRequest &req,
                                 proto::InputResponse *response,
                                 co::Coroutine *c) {
-  Subsystem *subsystem = flight_.FindSubsystem(req.subsystem());
+  const std::string sub_name(req.subsystem());
+  Subsystem *subsystem = flight_.FindSubsystem(sub_name);
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -191,7 +191,7 @@ void ClientHandler::HandleInput(const proto::InputRequest &req,
     return;
   }
   if (absl::Status status = flight_.capcom_client_.SendInput(
-          req.subsystem(), proc->name, req.fd(), req.data(), c);
+          sub_name, proc->name, req.fd(), std::string(req.data()), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }
@@ -200,7 +200,8 @@ void ClientHandler::HandleInput(const proto::InputRequest &req,
 void ClientHandler::HandleCloseFd(const proto::CloseFdRequest &req,
                                   proto::CloseFdResponse *response,
                                   co::Coroutine *c) {
-  Subsystem *subsystem = flight_.FindSubsystem(req.subsystem());
+  const std::string sub_name(req.subsystem());
+  Subsystem *subsystem = flight_.FindSubsystem(sub_name);
   if (subsystem == nullptr) {
     response->set_error(
         absl::StrFormat("No such subsystem %s", req.subsystem()));
@@ -213,8 +214,7 @@ void ClientHandler::HandleCloseFd(const proto::CloseFdRequest &req,
     return;
   }
   if (absl::Status status =
-          flight_.capcom_client_.CloseFd(req.subsystem(), proc->name, req.fd(),
-                                         c);
+          flight_.capcom_client_.CloseFd(sub_name, proc->name, req.fd(), c);
       !status.ok()) {
     response->set_error(status.ToString());
   }

@@ -17,6 +17,7 @@
 #include "co/coroutine.h"
 #include "proto/config.pb.h"
 #include "proto/control.pb.h"
+#include "proto/message_util.h"
 #include "proto/parameters.pb.h"
 #include "proto/telemetry.pb.h"
 #include "stagezero/symbols.h"
@@ -184,7 +185,7 @@ public:
 protected:
   virtual int Wait() = 0;
   absl::Status BuildStreams(
-      const google::protobuf::RepeatedPtrField<proto::StreamControl> &streams,
+      const adastra::RepeatedMessages<proto::StreamControl> &streams,
       bool notify, bool telemetry);
 
   static int SafeKill(int pid, int sig) {

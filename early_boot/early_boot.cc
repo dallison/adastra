@@ -6,15 +6,16 @@
 
 #include "absl/strings/str_format.h"
 #include "common/event.h"
-#include "google/protobuf/io/zero_copy_stream_impl.h"
-#include "google/protobuf/text_format.h"
+#include "proto/text_format.h"
 #include "toolbelt/fd.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <poll.h>
+#include <sstream>
 #include <unistd.h>
 
 namespace adastra::early_boot {
@@ -75,7 +76,7 @@ absl::Status EarlyBoot::AddStream(const proto::Stream &s, int fd,
       return absl::InvalidArgumentError("FILE stream has no filename");
     }
     stream.disposition = Stream::Disposition::kFile;
-    stream.data = s.filename();
+    stream.data = std::string(s.filename());
     break;
   case proto::Stream::CLOSE:
     stream.disposition = Stream::Disposition::kClose;
@@ -152,15 +153,16 @@ absl::Status EarlyBoot::BuildEntry(const proto::Process &p, Entry &entry) {
 
   stagezero::ProcessOptions &opts = entry.options;
   const proto::ProcessOptions &po = p.options();
-  opts.description = po.description();
-  for (auto &var : po.vars()) {
-    opts.vars.push_back(
-        {.name = var.name(), .value = var.value(), .exported = var.exported()});
+  opts.description = std::string(po.description());
+  for (const auto &var : po.vars()) {
+    opts.vars.push_back({.name = std::string(var.name()),
+                         .value = std::string(var.value()),
+                         .exported = var.exported()});
   }
-  for (auto &arg : po.args()) {
-    opts.args.push_back(arg);
+  for (const auto &arg : po.args()) {
+    opts.args.emplace_back(arg);
   }
-  for (auto &param : po.parameters()) {
+  for (const auto &param : po.parameters()) {
     parameters::Parameter parameter;
     parameter.FromProto(param);
     opts.parameters.push_back(std::move(parameter));
@@ -224,32 +226,36 @@ absl::Status EarlyBoot::BuildEntry(const proto::Process &p, Entry &entry) {
 }
 
 absl::Status EarlyBoot::LoadConfig() {
-  toolbelt::FileDescriptor fd(::open(config_file_.c_str(), O_RDONLY));
-  if (!fd.Valid()) {
+  std::ifstream ifs(config_file_);
+  if (!ifs.is_open()) {
     return absl::InternalError(absl::StrFormat("Failed to open %s: %s",
                                                config_file_, strerror(errno)));
   }
-  google::protobuf::io::FileInputStream in(fd.Fd());
+  std::ostringstream ss;
+  ss << ifs.rdbuf();
   proto::ProcessList list;
-  if (!google::protobuf::TextFormat::Parse(&in, &list)) {
+  if (absl::Status status = adastra::ParseTextFormat(ss.str(), &list);
+      !status.ok()) {
     return absl::InvalidArgumentError(
-        absl::StrFormat("Failed to parse %s", config_file_));
+        absl::StrFormat("Failed to parse %s: %s", config_file_,
+                        status.message()));
   }
 
-  for (auto &var : list.global_variables()) {
-    global_variables_.push_back(
-        {.name = var.name(), .value = var.value(), .exported = var.exported()});
+  for (const auto &var : list.global_variables()) {
+    global_variables_.push_back({.name = std::string(var.name()),
+                                 .value = std::string(var.value()),
+                                 .exported = var.exported()});
   }
-  for (auto &param : list.global_parameters()) {
+  for (const auto &param : list.global_parameters()) {
     parameters::Parameter parameter;
     parameter.FromProto(param);
     global_parameters_.push_back(std::move(parameter));
   }
 
-  for (auto &process : list.processes()) {
+  for (const auto &process : list.processes()) {
     if (process.disabled()) {
       logger_.Log(toolbelt::LogLevel::kInfo, "Skipping disabled process %s",
-                  process.name().c_str());
+                  std::string(process.name()).c_str());
       continue;
     }
     if (std::any_of(entries_.begin(), entries_.end(),
@@ -272,7 +278,7 @@ absl::Status EarlyBoot::LoadConfig() {
     return std::find_if(cgroups_.begin(), cgroups_.end(),
                         [&](const Cgroup &cg) { return cg.name == name; });
   };
-  for (auto &cgroup : list.cgroups()) {
+  for (const auto &cgroup : list.cgroups()) {
     // A root cgroup with nothing set does nothing.
     if (cgroup.name().empty() &&
         cgroup.type() == stagezero::config::Cgroup::CG_DOMAIN &&
@@ -280,7 +286,7 @@ absl::Status EarlyBoot::LoadConfig() {
         !cgroup.has_io() && !cgroup.has_pid() && !cgroup.has_rdma()) {
       continue;
     }
-    if (find_cgroup(cgroup.name()) != cgroups_.end()) {
+    if (find_cgroup(std::string(cgroup.name())) != cgroups_.end()) {
       continue;
     }
     Cgroup cg;
@@ -583,12 +589,13 @@ std::optional<size_t> EarlyBoot::FindEntry(const std::string &process_id,
 
 void EarlyBoot::HandleStopEvent(const stagezero::control::StopEvent &stop,
                                 co::Coroutine *c) {
-  std::optional<size_t> index = FindEntry(stop.process_id(), c);
+  const std::string process_id(stop.process_id());
+  std::optional<size_t> index = FindEntry(process_id, c);
   if (!index.has_value()) {
     return;
   }
   Entry &entry = entries_[*index];
-  process_id_to_index_.erase(stop.process_id());
+  process_id_to_index_.erase(process_id);
   entry.process_id.clear();
   logger_.Log(toolbelt::LogLevel::kInfo, "Process %s %s %d", entry.name.c_str(),
               stop.reason() == stagezero::control::StopEvent::SIGNAL
@@ -628,7 +635,7 @@ void EarlyBoot::EventCoroutine(co::Coroutine *c) {
     switch ((*event)->event_case()) {
     case stagezero::control::Event::kStart: {
       std::optional<size_t> index =
-          FindEntry((*event)->start().process_id(), c);
+          FindEntry(std::string((*event)->start().process_id()), c);
       if (!index.has_value()) {
         break;
       }
@@ -647,7 +654,7 @@ void EarlyBoot::EventCoroutine(co::Coroutine *c) {
       HandleStopEvent((*event)->stop(), c);
       break;
     case stagezero::control::Event::kOutput: {
-      const std::string &data = (*event)->output().data();
+      const std::string_view data = (*event)->output().data();
       size_t written = 0;
       while (written < data.size()) {
         ssize_t n = ::write(STDOUT_FILENO, data.data() + written,

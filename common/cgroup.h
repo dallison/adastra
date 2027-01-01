@@ -1,12 +1,12 @@
 #pragma once
 
 #include "proto/config.pb.h"
+#include "proto/message_util.h"
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <filesystem>
-#include <google/protobuf/util/message_differencer.h>
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
@@ -133,8 +133,7 @@ struct Cgroup {
     stagezero::config::Cgroup rhsProto;
     rhs.ToProto(&rhsProto);
 
-    return google::protobuf::util::MessageDifferencer::Equals(lhsProto,
-                                                              rhsProto);
+    return lhsProto.SerializeAsString() == rhsProto.SerializeAsString();
   }
   friend bool operator!=(const Cgroup &lhs, const Cgroup &rhs) {
     return !(lhs == rhs);
@@ -158,7 +157,7 @@ struct CgroupAssignment {
     void ToProto(stagezero::config::CgroupAssignment* proto) const {
         proto->set_compute(compute);
         for (const auto& cgroup : cgroups) {
-            cgroup.ToProto(proto->add_cgroups());
+            cgroup.ToProto(adastra::MessagePtr(proto->add_cgroups()));
         }
     }
 };

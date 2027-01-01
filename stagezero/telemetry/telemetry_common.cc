@@ -291,17 +291,8 @@ absl::StatusOr<TelemetrySocketPair> CreateTelemetrySocketPair() {
   return pair;
 }
 
-absl::StatusOr<std::vector<char>>
-SerializeTelemetryMessage(const google::protobuf::MessageLite &message) {
-  const size_t size = message.ByteSizeLong();
-  if (absl::Status status = CheckPacketSize(size); !status.ok()) {
-    return status;
-  }
-  std::vector<char> packet(size);
-  if (!message.SerializeToArray(packet.data(), int(size))) {
-    return absl::InternalError("Failed to serialize telemetry message");
-  }
-  return packet;
+absl::Status CheckTelemetryPacketSize(size_t size) {
+  return CheckPacketSize(size);
 }
 
 absl::StatusOr<TelemetrySendResult>
@@ -364,16 +355,6 @@ absl::Status SendTelemetryPacketBlocking(int fd, absl::Span<const char> packet,
       return status;
     }
   }
-}
-
-absl::Status
-SendTelemetryMessage(const google::protobuf::MessageLite &message, int fd,
-                     co::Coroutine *c) {
-  absl::StatusOr<std::vector<char>> packet = SerializeTelemetryMessage(message);
-  if (!packet.ok()) {
-    return packet.status();
-  }
-  return SendTelemetryPacketBlocking(fd, *packet, c);
 }
 
 char *TelemetryReceiveBuffer::Data() {

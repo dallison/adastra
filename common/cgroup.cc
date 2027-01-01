@@ -1,4 +1,5 @@
 #include "common/cgroup.h"
+#include "absl/container/flat_hash_set.h"
 #include <fstream>
 #include "common/capability.h"
 
@@ -184,8 +185,8 @@ void CgroupRDMAController::ToProto(
 
 void CgroupRDMAController::FromProto(
     const stagezero::config::Cgroup::RDMAController &src) {
-  for (auto &dev : src.device()) {
-    CgroupRDMAController::Device d = {.name = dev.name(),
+  for (const auto &dev : src.device()) {
+    CgroupRDMAController::Device d = {.name = std::string(dev.name()),
                                       .hca_handle = dev.hca_handle()};
     if (dev.has_hca_object()) {
       d.hca_object = dev.hca_object();

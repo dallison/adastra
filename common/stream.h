@@ -7,6 +7,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
+#include "proto/message_util.h"
 #include "proto/stream.pb.h"
 #include <variant>
 
@@ -51,7 +52,7 @@ struct Stream {
 };
 
 absl::Status ValidateStreams(
-    google::protobuf::RepeatedPtrField<stagezero::proto::StreamControl> streams);
+    const RepeatedMessages<stagezero::proto::StreamControl> &streams);
 
 void AddStream(std::vector<Stream> &streams, const Stream &stream);
 

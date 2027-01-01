@@ -10,8 +10,7 @@
 #include <cassert>
 #include <fcntl.h>
 #include <fstream>
-#include <google/protobuf/io/zero_copy_stream_impl.h>
-#include <google/protobuf/text_format.h>
+#include "proto/text_format.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 
@@ -275,40 +274,43 @@ FlightDirector::PreloadSubsystemGraph(const std::filesystem::path &file) {
           status.message()));
     }
   } else {
-    toolbelt::FileDescriptor fd(open(file.c_str(), O_RDONLY));
-    if (!fd.Valid()) {
+    std::ifstream ifs(file);
+    if (!ifs.is_open()) {
       return absl::InternalError(
           absl::StrFormat("Failed to open file %s: %s", file, strerror(errno)));
     }
-
-    google::protobuf::io::FileInputStream in(fd.Fd());
-
-    if (!google::protobuf::TextFormat::Parse(&in, graph.get())) {
-      return absl::InternalError(
-          absl::StrFormat("Failed to parse subsystem graph from %s", file));
+    std::string content((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+    if (absl::Status status = adastra::ParseTextFormat(content, graph.get());
+        !status.ok()) {
+      return absl::InternalError(absl::StrFormat(
+          "Failed to parse subsystem graph from %s: %s", file,
+          status.message()));
     }
   }
 
-  for (auto &subsystem : graph->subsystem()) {
-    if (subsystems_.find(subsystem.name()) != subsystems_.end()) {
+  for (const auto &subsystem : graph->subsystem()) {
+    const std::string name(subsystem.name());
+    if (subsystems_.find(name) != subsystems_.end()) {
       return absl::InternalError(
           absl::StrFormat("Duplicate subsystem %s", subsystem.name()));
     }
     auto s = std::make_unique<Subsystem>();
-    s->name = subsystem.name();
-    subsystems_.emplace(subsystem.name(), std::move(s));
+    s->name = name;
+    subsystems_.emplace(name, std::move(s));
   }
   return graph;
 }
 
 static void ParseProcessOptions(Process *process,
                                 const proto::ProcessOptions &options) {
-  for (auto &var : options.vars()) {
-    process->vars.push_back(
-        {.name = var.name(), .value = var.value(), .exported = var.exported()});
+  for (const auto &var : options.vars()) {
+    process->vars.push_back({.name = std::string(var.name()),
+                             .value = std::string(var.value()),
+                             .exported = var.exported()});
   }
-  for (auto &arg : options.args()) {
-    process->args.push_back(arg);
+  for (const auto &arg : options.args()) {
+    process->args.emplace_back(arg);
   }
   process->startup_timeout_secs = options.has_startup_timeout_secs()
                                       ? options.startup_timeout_secs()
@@ -325,20 +327,21 @@ static void ParseProcessOptions(Process *process,
                                       ? options.startup_timeout_secs()
                                       : kDefaultStartupTimeout;
   process->notify = options.has_notify() ? options.notify() : true;
-  process->user = options.user();
-  process->group = options.group();
-  process->cgroup = options.cgroup();
+  process->user = std::string(options.user());
+  process->group = std::string(options.group());
+  process->cgroup = std::string(options.cgroup());
   process->daemon = options.daemon();
 }
 
 static void ParseModuleOptions(Process *process,
                                const proto::ModuleOptions &options) {
-  for (auto &var : options.vars()) {
-    process->vars.push_back(
-        {.name = var.name(), .value = var.value(), .exported = var.exported()});
+  for (const auto &var : options.vars()) {
+    process->vars.push_back({.name = std::string(var.name()),
+                             .value = std::string(var.value()),
+                             .exported = var.exported()});
   }
-  for (auto &arg : options.args()) {
-    process->args.push_back(arg);
+  for (const auto &arg : options.args()) {
+    process->args.emplace_back(arg);
   }
   process->startup_timeout_secs = options.has_startup_timeout_secs()
                                       ? options.startup_timeout_secs()
@@ -354,9 +357,9 @@ static void ParseModuleOptions(Process *process,
   process->startup_timeout_secs = options.has_startup_timeout_secs()
                                       ? options.startup_timeout_secs()
                                       : kDefaultStartupTimeout;
-  process->user = options.user();
-  process->group = options.group();
-  process->cgroup = options.cgroup();
+  process->user = std::string(options.user());
+  process->group = std::string(options.group());
+  process->cgroup = std::string(options.cgroup());
   process->daemon = options.daemon();
 }
 
@@ -383,7 +386,7 @@ static void ParseStream(const std::string &process_name,
     s.disposition = Stream::Disposition::kLog;
     break;
   case flight::proto::Stream::FILE: {
-    std::string filename = stream.filename();
+    std::string filename(stream.filename());
     s.disposition = Stream::Disposition::kFile;
     s.data = filename;
     break;
@@ -417,17 +420,18 @@ static void ParseStream(const std::string &process_name,
 absl::Status FlightDirector::LoadSubsystemGraph(
     std::unique_ptr<proto::SubsystemGraph> graph) {
   // Load the computes.
-  for (auto &c : graph->compute()) {
+  for (const auto &c : graph->compute()) {
     if (c.disabled()) {
       continue;
     }
-    const Compute *c2 = FindCompute(c.name());
+    const std::string cname(c.name());
+    const Compute *c2 = FindCompute(cname);
     if (c2 != nullptr) {
       return absl::InternalError(
           absl::StrFormat("Duplicate compute %s", c.name()));
     }
     std::vector<Cgroup> cgroups;
-    for (auto &cg : c.cgroups()) {
+    for (const auto &cg : c.cgroups()) {
       Cgroup cgroup;
       cgroup.FromProto(cg);
       cgroups.push_back(std::move(cgroup));
@@ -439,33 +443,34 @@ absl::Status FlightDirector::LoadSubsystemGraph(
     }
     toolbelt::SocketAddress addr;
     if (!c.unix_socket().empty()) {
-      addr = c.unix_socket();
+      addr = std::string(c.unix_socket());
     } else {
-      addr = toolbelt::InetAddress(c.ip_addr(), c.port());
+      addr = toolbelt::InetAddress(std::string(c.ip_addr()), c.port());
     }
-    Compute compute = {c.name(), std::move(addr), std::move(cgroups)};
-    AddCompute(c.name(), std::move(compute));
+    Compute compute = {cname, std::move(addr), std::move(cgroups)};
+    AddCompute(cname, std::move(compute));
   }
 
   // Global variables.
-  for (auto &v : graph->var()) {
+  for (const auto &v : graph->var()) {
     if (v.disabled()) {
       continue;
     }
-    Variable var = {
-        .name = v.name(), .value = v.value(), .exported = v.exported()};
+    Variable var = {.name = std::string(v.name()),
+                    .value = std::string(v.value()),
+                    .exported = v.exported()};
 
     AddGlobalVariable(std::move(var));
   }
 
-  for (auto &s : graph->subsystem()) {
+  for (const auto &s : graph->subsystem()) {
     int num_interactive_procs = 0;
-    Subsystem *subsystem = FindSubsystem(s.name());
+    Subsystem *subsystem = FindSubsystem(std::string(s.name()));
     assert(subsystem != nullptr);
 
     // Link all the dependency subsystems.
-    for (auto &name : s.dep()) {
-      Subsystem *dep = FindSubsystem(name);
+    for (const auto &name : s.dep()) {
+      Subsystem *dep = FindSubsystem(std::string(name));
       if (dep == nullptr) {
         return absl::InternalError(absl::StrFormat(
             "No such subsystem %s (dep of %s)", name, s.name()));
@@ -492,15 +497,15 @@ absl::Status FlightDirector::LoadSubsystemGraph(
       }
     }
 
-    for (auto &arg : s.arg()) {
-      subsystem->args.push_back(arg);
+    for (const auto &arg : s.arg()) {
+      subsystem->args.emplace_back(arg);
     }
-    for (auto &var : s.var()) {
+    for (const auto &var : s.var()) {
       if (var.disabled()) {
         continue;
       }
-      subsystem->vars.push_back({.name = var.name(),
-                                 .value = var.value(),
+      subsystem->vars.push_back({.name = std::string(var.name()),
+                                 .value = std::string(var.value()),
                                  .exported = var.exported()});
     }
 
@@ -512,19 +517,19 @@ absl::Status FlightDirector::LoadSubsystemGraph(
 
     // Load all the processes in the subsystem.
     // First static processes.
-    for (auto &proc : s.static_process()) {
+    for (const auto &proc : s.static_process()) {
       if (proc.disabled()) {
         continue;
       }
-      if (!CheckProcessUniqueness(*subsystem, proc.name())) {
+      if (!CheckProcessUniqueness(*subsystem, std::string(proc.name()))) {
         return absl::InternalError(
             absl::StrFormat("Process %s already exists in subsystem %s",
                             proc.name(), s.name()));
       }
       auto process = std::make_unique<StaticProcess>();
-      process->name = proc.name();
-      process->executable = proc.executable();
-      process->compute = proc.compute();
+      process->name = std::string(proc.name());
+      process->executable = std::string(proc.executable());
+      process->compute = std::string(proc.compute());
       process->oneshot = proc.oneshot();
 
       auto &options = proc.options();
@@ -550,11 +555,11 @@ absl::Status FlightDirector::LoadSubsystemGraph(
     }
 
     // Now zygotes.
-    for (auto &z : s.zygote()) {
+    for (const auto &z : s.zygote()) {
       if (z.disabled()) {
         continue;
       }
-      if (!CheckProcessUniqueness(*subsystem, z.name())) {
+      if (!CheckProcessUniqueness(*subsystem, std::string(z.name()))) {
         return absl::InternalError(absl::StrFormat(
             "Zygote %s already exists in subsystem %s", z.name(), s.name()));
       }
@@ -563,14 +568,15 @@ absl::Status FlightDirector::LoadSubsystemGraph(
             absl::StrFormat("Zygote %s cannot be interactive", z.name()));
       }
       auto zygote = std::make_unique<Zygote>();
-      zygote->name = z.name();
-      zygote->executable = z.executable();
-      zygote->compute = z.compute();
+      zygote->name = std::string(z.name());
+      zygote->executable = std::string(z.executable());
+      zygote->compute = std::string(z.compute());
 
       auto &options = z.options();
       ParseProcessOptions(zygote.get(), options);
-      zygote->virtual_process_user = options.virtual_process_user();
-      zygote->virtual_process_group = options.virtual_process_group();
+      zygote->virtual_process_user = std::string(options.virtual_process_user());
+      zygote->virtual_process_group =
+          std::string(options.virtual_process_group());
       ParseStream(zygote->name, z.stdin(), STDIN_FILENO, &zygote->streams);
       ParseStream(zygote->name, z.stdout(), STDOUT_FILENO, &zygote->streams);
       ParseStream(zygote->name, z.stderr(), STDERR_FILENO, &zygote->streams);
@@ -578,27 +584,28 @@ absl::Status FlightDirector::LoadSubsystemGraph(
     }
 
     // And modules.
-    for (auto &mod : s.module()) {
+    for (const auto &mod : s.module()) {
       if (mod.disabled()) {
         continue;
       }
-      if (!CheckProcessUniqueness(*subsystem, mod.name())) {
+      if (!CheckProcessUniqueness(*subsystem, std::string(mod.name()))) {
         return absl::InternalError(absl::StrFormat(
             "Module %s already exists in subsystem %s", mod.name(), s.name()));
       }
-      Subsystem *zygote = FindSubsystem(mod.zygote());
+      Subsystem *zygote = FindSubsystem(std::string(mod.zygote()));
       if (zygote == nullptr) {
         return absl::InternalError(
             absl::StrFormat("Module %s refers to nonexistent zygote %s",
                             mod.name(), mod.zygote()));
       }
       auto module = std::make_unique<Module>();
-      module->name = mod.name();
-      module->zygote = mod.zygote();
-      module->dso = mod.dso();
-      module->compute = mod.compute();
-      module->main_func =
-          mod.main_func().empty() ? "ModuleMain" : mod.main_func();
+      module->name = std::string(mod.name());
+      module->zygote = std::string(mod.zygote());
+      module->dso = std::string(mod.dso());
+      module->compute = std::string(mod.compute());
+      module->main_func = mod.main_func().empty()
+                              ? "ModuleMain"
+                              : std::string(mod.main_func());
 
       ParseStream(module->name, mod.stdin(), STDIN_FILENO, &module->streams);
       ParseStream(module->name, mod.stdout(), STDOUT_FILENO, &module->streams);
@@ -627,31 +634,33 @@ absl::Status FlightDirector::LoadSubsystemGraph(
   }
 
   // Interfaces.
-  for (auto &iface : graph->interface()) {
-    Subsystem *subsystem = FindSubsystem(iface);
+  for (const auto &iface : graph->interface()) {
+    const std::string iface_name(iface);
+    Subsystem *subsystem = FindSubsystem(iface_name);
     if (subsystem == nullptr) {
       return absl::InternalError(
           absl::StrFormat("No such subsystem %s used as interface", iface));
     }
-    if (interfaces_.find(iface) != interfaces_.end()) {
+    if (interfaces_.find(iface_name) != interfaces_.end()) {
       return absl::InternalError(
           absl::StrFormat("Subsystem %s is already an interface", iface));
     }
-    interfaces_.emplace(iface, subsystem);
+    interfaces_.emplace(iface_name, subsystem);
   }
 
   // Autostarts;
-  for (auto &name : graph->autostart()) {
-    Subsystem *subsystem = FindSubsystem(name);
+  for (const auto &name : graph->autostart()) {
+    const std::string auto_name(name);
+    Subsystem *subsystem = FindSubsystem(auto_name);
     if (subsystem == nullptr) {
       return absl::InternalError(
           absl::StrFormat("No such subsystem %s specified as autostart", name));
     }
-    if (autostarts_.find(name) != autostarts_.end()) {
+    if (autostarts_.find(auto_name) != autostarts_.end()) {
       return absl::InternalError(
           absl::StrFormat("Subsystem %s is already autostarted", name));
     }
-    autostarts_.emplace(name, subsystem);
+    autostarts_.emplace(auto_name, subsystem);
   }
 
   return absl::OkStatus();

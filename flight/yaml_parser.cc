@@ -7,7 +7,9 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#if !defined(ADASTRA_USE_PHASER)
 #include <google/protobuf/descriptor.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -1081,6 +1083,7 @@ absl::Status ParseBoolScalar(const YamlNode &node, bool *out) {
       "Line %d: invalid boolean value '%s'", node.line, node.scalar));
 }
 
+#if !defined(ADASTRA_USE_PHASER)
 absl::Status PopulateMessage(const YamlNode &node,
                              google::protobuf::Message *message);
 
@@ -1311,6 +1314,122 @@ absl::Status PopulateMessage(const YamlNode &node,
   return absl::OkStatus();
 }
 
+#endif // !defined(ADASTRA_USE_PHASER)
+
+absl::Status EncodeYamlMessage(const YamlNode &node,
+                               const adastra::schema::MessageSchema &schema,
+                               std::string *out);
+
+absl::Status EncodeYamlFieldValue(const YamlNode &value,
+                                  const adastra::schema::FieldSchema &field,
+                                  std::string *out) {
+  if (field.type == adastra::schema::FieldType::kMessage) {
+    if (value.IsNull()) {
+      adastra::wire::AppendLengthDelimited(field.number, "", out);
+      return absl::OkStatus();
+    }
+    if (!value.IsMapping()) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Line %d: expected mapping for message field '%s'", value.line,
+          field.name));
+    }
+    std::string sub;
+    if (absl::Status s = EncodeYamlMessage(value, *field.message_type, &sub);
+        !s.ok()) {
+      return s;
+    }
+    adastra::wire::AppendLengthDelimited(field.number, sub, out);
+    return absl::OkStatus();
+  }
+  if (value.IsNull()) {
+    return absl::OkStatus();
+  }
+  if (!value.IsScalar()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Line %d: expected scalar for field '%s'", value.line, field.name));
+  }
+  if (field.type == adastra::schema::FieldType::kBool) {
+    bool b = false;
+    if (absl::Status s = ParseBoolScalar(value, &b); !s.ok()) {
+      return s;
+    }
+    return adastra::wire::EncodeScalar(field, b ? "true" : "false", false, out);
+  }
+  return adastra::wire::EncodeScalar(field, value.scalar, value.quoted, out);
+}
+
+absl::Status EncodeYamlMessage(const YamlNode &node,
+                               const adastra::schema::MessageSchema &schema,
+                               std::string *out) {
+  if (node.IsNull()) {
+    return absl::OkStatus();
+  }
+  if (!node.IsMapping()) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Line %d: expected YAML mapping for message '%s'", node.line,
+        schema.full_name));
+  }
+  for (const auto &[key, val] : node.mapping) {
+    const adastra::schema::FieldSchema *field =
+        adastra::wire::FindField(schema, key);
+    if (field == nullptr) {
+      return absl::InvalidArgumentError(absl::StrFormat(
+          "Line %d: unknown field '%s' in message '%s'", val.line, key,
+          schema.full_name));
+    }
+    if (field->map_entry) {
+      if (val.IsNull()) {
+        continue;
+      }
+      if (!val.IsMapping()) {
+        return absl::InvalidArgumentError(absl::StrFormat(
+            "Line %d: expected mapping for map field '%s'", val.line, key));
+      }
+      const adastra::schema::FieldSchema *kf =
+          adastra::wire::FindField(*field->message_type, "key");
+      const adastra::schema::FieldSchema *vf =
+          adastra::wire::FindField(*field->message_type, "value");
+      for (const auto &[mk, mv] : val.mapping) {
+        std::string entry;
+        YamlNode knode;
+        knode.type = YamlNode::Type::kScalar;
+        knode.scalar = mk;
+        knode.quoted = true;
+        knode.line = mv.line;
+        if (absl::Status s = EncodeYamlFieldValue(knode, *kf, &entry);
+            !s.ok()) {
+          return s;
+        }
+        if (absl::Status s = EncodeYamlFieldValue(mv, *vf, &entry); !s.ok()) {
+          return s;
+        }
+        adastra::wire::AppendLengthDelimited(field->number, entry, out);
+      }
+    } else if (field->repeated) {
+      if (val.IsNull()) {
+        continue;
+      }
+      if (val.IsSequence()) {
+        for (const auto &elem : val.sequence) {
+          if (absl::Status s = EncodeYamlFieldValue(elem, *field, out);
+              !s.ok()) {
+            return s;
+          }
+        }
+      } else {
+        if (absl::Status s = EncodeYamlFieldValue(val, *field, out); !s.ok()) {
+          return s;
+        }
+      }
+    } else {
+      if (absl::Status s = EncodeYamlFieldValue(val, *field, out); !s.ok()) {
+        return s;
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 } // namespace
 
 absl::StatusOr<YamlNode> ParseYaml(absl::string_view input) {
@@ -1318,6 +1437,16 @@ absl::StatusOr<YamlNode> ParseYaml(absl::string_view input) {
   return parser.Parse();
 }
 
+absl::StatusOr<std::string>
+YamlToWire(const YamlNode &node, const adastra::schema::MessageSchema &schema) {
+  std::string bytes;
+  if (absl::Status s = EncodeYamlMessage(node, schema, &bytes); !s.ok()) {
+    return s;
+  }
+  return bytes;
+}
+
+#if !defined(ADASTRA_USE_PHASER)
 absl::Status YamlToProto(const YamlNode &node,
                          google::protobuf::Message *message) {
   return PopulateMessage(node, message);
@@ -1331,5 +1460,6 @@ absl::Status ParseYamlToProto(absl::string_view input,
   }
   return YamlToProto(*node, message);
 }
+#endif
 
 } // namespace adastra::flight

@@ -216,9 +216,10 @@ void Subsystem::Offline(uint32_t client_id, co::Coroutine *c) {
           case adastra::stagezero::control::Event::kStop:
             break;
           case adastra::stagezero::control::Event::kOutput:
-            subsystem->SendOutput(event->output().fd(), event->output().name(),
-                                  event->output().process_id(),
-                                  event->output().data(), c2);
+            subsystem->SendOutput(event->output().fd(),
+                                  std::string(event->output().name()),
+                                  std::string(event->output().process_id()),
+                                  std::string(event->output().data()), c2);
             break;
           case adastra::stagezero::control::Event::kLog:
             subsystem->capcom_.Log(event->log());
@@ -371,8 +372,9 @@ void Subsystem::Connecting(uint32_t client_id, co::Coroutine *c) {
 
               case adastra::stagezero::control::Event::kOutput:
                 subsystem->SendOutput(
-                    event->output().fd(), event->output().name(),
-                    event->output().process_id(), event->output().data(), c2);
+                    event->output().fd(), std::string(event->output().name()),
+                    std::string(event->output().process_id()),
+                    std::string(event->output().data()), c2);
                 break;
               case adastra::stagezero::control::Event::kLog:
                 subsystem->capcom_.Log(event->log());
@@ -508,8 +510,9 @@ void Subsystem::StartingChildren(uint32_t client_id, co::Coroutine *c) {
 
               case adastra::stagezero::control::Event::kOutput:
                 subsystem->SendOutput(
-                    event->output().fd(), event->output().name(),
-                    event->output().process_id(), event->output().data(), c2);
+                    event->output().fd(), std::string(event->output().name()),
+                    std::string(event->output().process_id()),
+                    std::string(event->output().data()), c2);
                 break;
               case adastra::stagezero::control::Event::kLog:
                 subsystem->capcom_.Log(event->log());
@@ -691,7 +694,7 @@ void Subsystem::StartingProcesses(uint32_t client_id, co::Coroutine *c) {
                    break;
                  case adastra::stagezero::control::Event::kStart: {
                    std::shared_ptr<Process> proc =
-                       subsystem->FindProcess(event->start().process_id());
+                       subsystem->FindProcess(std::string(event->start().process_id()));
                    if (proc != nullptr) {
                      proc->SetRunning();
                      proc->ClearAlarm(subsystem->capcom_);
@@ -703,11 +706,11 @@ void Subsystem::StartingProcesses(uint32_t client_id, co::Coroutine *c) {
                    if (!subsystem->capcom_.IsEmergencyAborting()) {
                      const stagezero::control::StopEvent &stop = event->stop();
                      std::shared_ptr<Process> proc =
-                         subsystem->FindProcess(stop.process_id());
+                         subsystem->FindProcess(std::string(stop.process_id()));
                      if (proc == nullptr) {
                        subsystem->capcom_.Log(
                            subsystem->Name(), toolbelt::LogLevel::kError,
-                           "Can't find process", stop.process_id().c_str());
+                           "Can't find process", std::string(stop.process_id()).c_str());
                        return StateTransition::kStay;
                      }
                      int signal_or_status = stop.sig_or_status();
@@ -725,19 +728,19 @@ void Subsystem::StartingProcesses(uint32_t client_id, co::Coroutine *c) {
                        }
                        subsystem->capcom_.Log(
                            subsystem->Name(), toolbelt::LogLevel::kError,
-                           "Process %s has crashed", stop.process_id().c_str());
+                           "Process %s has crashed", std::string(stop.process_id()).c_str());
                      }
                      return subsystem->RestartIfPossibleAfterProcessCrash(
-                         stop.process_id(), client_id, exited, signal_or_status,
+                         std::string(stop.process_id()), client_id, exited, signal_or_status,
                          c2);
                    }
                    break;
                  }
                  case adastra::stagezero::control::Event::kOutput:
                    subsystem->SendOutput(event->output().fd(),
-                                         event->output().name(),
-                                         event->output().process_id(),
-                                         event->output().data(), c2);
+                                         std::string(event->output().name()),
+                                         std::string(event->output().process_id()),
+                                         std::string(event->output().data()), c2);
                    break;
                  case adastra::stagezero::control::Event::kLog:
                    subsystem->capcom_.Log(event->log());
@@ -863,9 +866,9 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
                 subsystem->capcom_.Log(subsystem->Name(),
                                        toolbelt::LogLevel::kError,
                                        "Umbilical to %s has disconnected",
-                                       event->disconnect().compute().c_str());
+                                       std::string(event->disconnect().compute()).c_str());
                 subsystem->DisconnectProcessesForCompute(
-                    event->disconnect().compute());
+                    std::string(event->disconnect().compute()));
                 subsystem->EnterState(OperState::kRestarting, kNoClient);
                 return StateTransition::kLeave;
               case adastra::stagezero::control::Event::kStart: {
@@ -876,7 +879,7 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
               case adastra::stagezero::control::Event::kStop: {
                 if (subsystem->interactive_) {
                   std::shared_ptr<Process> proc =
-                      subsystem->FindProcess(event->stop().process_id());
+                      subsystem->FindProcess(std::string(event->stop().process_id()));
                   if (proc != nullptr) {
                     subsystem->capcom_.Log(
                         subsystem->Name(), toolbelt::LogLevel::kDebug,
@@ -897,31 +900,32 @@ void Subsystem::Online(uint32_t client_id, co::Coroutine *c) {
                 if (!subsystem->capcom_.IsEmergencyAborting()) {
                   const stagezero::control::StopEvent &stop = event->stop();
                   std::shared_ptr<Process> proc =
-                      subsystem->FindProcess(stop.process_id());
+                      subsystem->FindProcess(std::string(stop.process_id()));
                   if (proc == nullptr) {
                     subsystem->capcom_.Log(
                         subsystem->Name(), toolbelt::LogLevel::kError,
-                        "Can't find process", stop.process_id().c_str());
+                        "Can't find process", std::string(stop.process_id()).c_str());
                     return StateTransition::kStay;
                   }
                   if (!proc->IsOneShot()) {
                     subsystem->capcom_.Log(
                         subsystem->Name(), toolbelt::LogLevel::kError,
-                        "Process %s has crashed", stop.process_id().c_str());
+                        "Process %s has crashed", std::string(stop.process_id()).c_str());
                   }
                   int signal_or_status = stop.sig_or_status();
                   bool exited =
                       stop.reason() != stagezero::control::StopEvent::SIGNAL;
                   return subsystem->RestartIfPossibleAfterProcessCrash(
-                      stop.process_id(), client_id, exited, signal_or_status,
+                      std::string(stop.process_id()), client_id, exited, signal_or_status,
                       c2);
                 }
                 return StateTransition::kStay;
               }
               case adastra::stagezero::control::Event::kOutput:
                 subsystem->SendOutput(
-                    event->output().fd(), event->output().name(),
-                    event->output().process_id(), event->output().data(), c2);
+                    event->output().fd(), std::string(event->output().name()),
+                    std::string(event->output().process_id()),
+                    std::string(event->output().data()), c2);
                 break;
               case adastra::stagezero::control::Event::kLog:
                 subsystem->capcom_.Log(event->log());
@@ -1102,7 +1106,7 @@ void Subsystem::StoppingProcesses(uint32_t client_id, co::Coroutine *c) {
             break;
           case adastra::stagezero::control::Event::kDisconnect:
             subsystem->DisconnectProcessesForCompute(
-                event->disconnect().compute());
+                std::string(event->disconnect().compute()));
 
             break;
           case adastra::stagezero::control::Event::kStart: {
@@ -1113,7 +1117,7 @@ void Subsystem::StoppingProcesses(uint32_t client_id, co::Coroutine *c) {
           case adastra::stagezero::control::Event::kStop: {
             // Process stopped OK.
             std::shared_ptr<Process> proc =
-                subsystem->FindProcess(event->stop().process_id());
+                subsystem->FindProcess(std::string(event->stop().process_id()));
             if (proc != nullptr) {
               subsystem->capcom_.Log(
                   subsystem->Name(), toolbelt::LogLevel::kDebug,
@@ -1127,9 +1131,10 @@ void Subsystem::StoppingProcesses(uint32_t client_id, co::Coroutine *c) {
             break;
           }
           case adastra::stagezero::control::Event::kOutput:
-            subsystem->SendOutput(event->output().fd(), event->output().name(),
-                                  event->output().process_id(),
-                                  event->output().data(), c2);
+            subsystem->SendOutput(event->output().fd(),
+                                  std::string(event->output().name()),
+                                  std::string(event->output().process_id()),
+                                  std::string(event->output().data()), c2);
             break;
           case adastra::stagezero::control::Event::kLog:
             subsystem->capcom_.Log(event->log());
@@ -1268,8 +1273,9 @@ void Subsystem::StoppingChildren(uint32_t client_id, co::Coroutine *c) {
               }
               case adastra::stagezero::control::Event::kOutput:
                 subsystem->SendOutput(
-                    event->output().fd(), event->output().name(),
-                    event->output().process_id(), event->output().data(), c2);
+                    event->output().fd(), std::string(event->output().name()),
+                    std::string(event->output().process_id()),
+                    std::string(event->output().data()), c2);
                 break;
               case adastra::stagezero::control::Event::kLog:
                 subsystem->capcom_.Log(event->log());
@@ -1445,7 +1451,7 @@ void Subsystem::WaitForRestart(co::Coroutine *c) {
                 // Another process has stopped.  Handle it like we would in the
                 // online state.
                 std::shared_ptr<Process> proc =
-                    subsystem->FindProcess(event->stop().process_id());
+                    subsystem->FindProcess(std::string(event->stop().process_id()));
                 if (proc != nullptr) {
                   proc->SetStopped();
                   subsystem->DeleteProcessId(proc->GetProcessId());
@@ -1454,8 +1460,9 @@ void Subsystem::WaitForRestart(co::Coroutine *c) {
               }
               case adastra::stagezero::control::Event::kOutput:
                 subsystem->SendOutput(
-                    event->output().fd(), event->output().name(),
-                    event->output().process_id(), event->output().data(), c2);
+                    event->output().fd(), std::string(event->output().name()),
+                    std::string(event->output().process_id()),
+                    std::string(event->output().data()), c2);
                 break;
               case adastra::stagezero::control::Event::kLog:
                 subsystem->capcom_.Log(event->log());
@@ -1801,7 +1808,7 @@ void Subsystem::Restarting(uint32_t client_id, co::Coroutine *c) {
                  }
                  case adastra::stagezero::control::Event::kStop: {
                    std::shared_ptr<Process> proc =
-                       subsystem->FindProcess(event->stop().process_id());
+                       subsystem->FindProcess(std::string(event->stop().process_id()));
                    if (proc != nullptr) {
                      proc->SetStopped();
                      subsystem->DeleteProcessId(proc->GetProcessId());
@@ -1810,9 +1817,9 @@ void Subsystem::Restarting(uint32_t client_id, co::Coroutine *c) {
                  }
                  case adastra::stagezero::control::Event::kOutput:
                    subsystem->SendOutput(event->output().fd(),
-                                         event->output().name(),
-                                         event->output().process_id(),
-                                         event->output().data(), c2);
+                                         std::string(event->output().name()),
+                                         std::string(event->output().process_id()),
+                                         std::string(event->output().data()), c2);
                    break;
                  case adastra::stagezero::control::Event::kLog:
                    subsystem->capcom_.Log(event->log());
@@ -1950,7 +1957,7 @@ void Subsystem::RestartingProcesses(uint32_t client_id, co::Coroutine *c) {
                    // If a process starts up very quickly after we've stopped it
                    // we might get the start event here.
                    std::shared_ptr<Process> proc =
-                       subsystem->FindProcess(event->start().process_id());
+                       subsystem->FindProcess(std::string(event->start().process_id()));
                    if (proc != nullptr) {
                      proc->SetRunning();
                      proc->ClearAlarm(subsystem->capcom_);
@@ -1961,7 +1968,7 @@ void Subsystem::RestartingProcesses(uint32_t client_id, co::Coroutine *c) {
                  }
                  case adastra::stagezero::control::Event::kStop: {
                    std::shared_ptr<Process> proc =
-                       subsystem->FindProcess(event->stop().process_id());
+                       subsystem->FindProcess(std::string(event->stop().process_id()));
                    if (proc != nullptr) {
                      if (started_processes.contains(proc)) {
                        // If the processes started quickly and then died again
@@ -1979,9 +1986,9 @@ void Subsystem::RestartingProcesses(uint32_t client_id, co::Coroutine *c) {
                  }
                  case adastra::stagezero::control::Event::kOutput:
                    subsystem->SendOutput(event->output().fd(),
-                                         event->output().name(),
-                                         event->output().process_id(),
-                                         event->output().data(), c2);
+                                         std::string(event->output().name()),
+                                         std::string(event->output().process_id()),
+                                         std::string(event->output().data()), c2);
                    break;
                  case adastra::stagezero::control::Event::kLog:
                    subsystem->capcom_.Log(event->log());
@@ -2100,7 +2107,7 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
                    // recovery would wait in kConnecting forever unless they
                    // are released from the dead umbilical now.
                    subsystem->DisconnectProcessesForCompute(
-                       event->disconnect().compute());
+                       std::string(event->disconnect().compute()));
                    break;
                  case adastra::stagezero::control::Event::kStart: {
                    // A sibling can crash and break the subsystem while this
@@ -2108,7 +2115,7 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
                    // it as running instead of leaving it stuck in the
                    // starting state.
                    std::shared_ptr<Process> proc =
-                       subsystem->FindProcess(event->start().process_id());
+                       subsystem->FindProcess(std::string(event->start().process_id()));
                    if (proc != nullptr && proc->IsAlive() &&
                        !proc->IsRunning()) {
                      proc->SetRunning();
@@ -2122,9 +2129,9 @@ void Subsystem::Broken(uint32_t client_id, co::Coroutine *c) {
 
                  case adastra::stagezero::control::Event::kOutput:
                    subsystem->SendOutput(event->output().fd(),
-                                         event->output().name(),
-                                         event->output().process_id(),
-                                         event->output().data(), c2);
+                                         std::string(event->output().name()),
+                                         std::string(event->output().process_id()),
+                                         std::string(event->output().data()), c2);
                    break;
                  case adastra::stagezero::control::Event::kLog:
                    subsystem->capcom_.Log(event->log());
